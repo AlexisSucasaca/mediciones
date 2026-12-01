@@ -42,7 +42,8 @@
 ## CPB y CPM
 - **Atipana -> Dora (dic-2026):** ATIPANA DEX (cod_cliente 1000001534, sucursal 243) pasó a DORA DISTRIBUCIONES (1000059582, sucursal 317) desde nov-2026; los clientes finales conservaron su
   `cod_cliente_dex`. Es **una sola DEX** en todo el historial: `1000059582` se agrega a `CLIENTES_CONTROL` (CPB 15, CPM 17) para que la sucursal 317 entre al universo, y ambas sucursales
-  comparten la etiqueta de DEX `DISTRIBUIDORA DORA (LIMA)` (estrato `nom_compania`). No se reescribe lo ya publicado; aplica a los cierres desde noviembre 2026. Surtido y Champion no referencian a Atipana.
+  comparten la etiqueta de DEX `DISTRIBUIDORA DORA (LIMA)` (estrato `nom_compania`). No se reescribe lo ya publicado; aplica a los cierres desde noviembre 2026. **Surtido y Champion:** la DEX sale del nombre (`nom_compania`), así que `ATIPANA DEX S.A.C.` se unifica a `DORA DISTRIBUCIONES S.A.C.` en la consulta (Surtido: cosecha y sell-out; Champion: sell-out). En Surtido, Dora
+  también entra a `dex_oficina` (CM-LIMA / NS CHICO) y a la lista `dex` de DEX sin surtido, igual que Atipana. Los pares congelados no se tocan (van por código de cliente).
 - Cada mes se empareja por separado: un cierre calcula solo el mes nuevo (`RECALCULAR_DESDE`); `validar_cerrados=True` recalcula los cerrados.
 - Pares de meses cerrados: se restauran desde `base_espejos` publicada.
 
