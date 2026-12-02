@@ -24,6 +24,17 @@ def leer_publicado(cli, tabla, programa):
     return df
 
 
+def leer_inka_vigente(cli, programa):
+    """Filas de Inka Chips (diferencial YoY) vigentes del programa, con lo que necesita la penalización."""
+    from google.cloud import bigquery
+    q = (f'SELECT cod_cliente, cod_cliente_dex, nom_compania, des_categoria, periodo, toneladas_actual, valor_atribuible, flg_estado_yoy '
+         f"FROM `{PROYECTO}.{DATASET}.vw_{T_TON}_vigente` WHERE programa = @p AND flg_estado_yoy = 'cien_pct_atribuible_sin_control'")
+    cfg = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter('p', 'STRING', programa)])
+    df = cli.query(q, job_config=cfg).to_dataframe()
+    df['periodo'] = pd.to_datetime(df['periodo'])
+    return df
+
+
 def leer_rebanada(cli, tabla, programa, periodo_reporte, dataset=None):
     """Todas las columnas de lo que publicó un cierre (su última versión): la base para completar o corregir esa publicación."""
     from google.cloud import bigquery
@@ -87,7 +98,7 @@ def cargar_df(cli, df, tabla, dataset=None):
     return len(df)
 
 
-TABLAS_ESQUEMA = {'base_ton_atribuibles': 'COLS_TON', 'base_brechas': 'COLS_BRE', 'base_espejos': 'COLS_ESP', 'log_metricas_ejecucion': 'COLS_LOG'}   # el motor escribe en las 4
+TABLAS_ESQUEMA = {'base_ton_atribuibles': 'COLS_TON', 'base_brechas': 'COLS_BRE', 'base_espejos': 'COLS_ESP', 'log_metricas_ejecucion': 'COLS_LOG', 'base_penalizacion_inkachips': 'COLS_PEN'}   # el motor escribe en las 5
 
 
 def _tipos_ddl():

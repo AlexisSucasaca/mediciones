@@ -27,3 +27,9 @@ COLS_ESP = (['programa', 'cod_cliente_accion', 'des_categoria', 'periodo', 'cose
 CLAVE = {T_TON: ['cod_cliente', 'des_categoria', 'periodo'], T_BRE: ['par_id', 'periodo'],
          T_ESP: ['cod_cliente_accion', 'des_categoria', 'periodo']}
 VALOR = {T_TON: 'valor_atribuible', T_BRE: 'did_kg', T_ESP: 'cod_cliente_espejo'}   # valor que se vigila para detectar deriva
+
+# Penalización de Inka Chips (surtido): tabla aparte, se republica completa en cada cierre (ver penalizacion.py)
+T_PEN = 'base_penalizacion_inkachips'
+COLS_PEN = ['programa', 'cod_cliente', 'cod_cliente_dex', 'nom_compania', 'des_categoria', 'periodo', 'ciudad',
+            'toneladas_actual', 'valor_atribuible', 'crecimiento_ciudad_ton', 'ton_codis_ciudad', 'peso_dex',
+            'ton_a_quitar', 'valor_atribuible_neto'] + COLS_TEC

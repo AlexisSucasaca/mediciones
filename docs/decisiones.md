@@ -60,3 +60,11 @@
 - `sql/ddl_mediciones.sql` crea tablas y vistas. `bigquery.actualizar_esquema(cli, ejecutar=True)` las deja al día.
 - **Tablas de una versión anterior:** si quedaran columnas obligatorias que el motor no carga, `bigquery.recrear_tablas_vacias(cli, confirmar=True)`
   (solo si están vacías). La siembra y el runner revisan las 3 tablas antes de cargar la primera: nunca queda una carga a medias.
+
+
+## Penalización de Inka Chips (surtido)
+- Solo surtido, escenario B: se descuenta del incremental de Inka el crecimiento natural del mercado (codis 2026 vs 2025) de la ciudad de cada DEX. `valor_atribuible` no se toca.
+- Tabla aparte `base_penalizacion_inkachips` (+ vistas `vw_base_penalizacion_inkachips_vigente` y `vw_base_ton_atribuibles_neto_vigente`): la tasa cambia en cada cierre, así que cada cierre republica la tabla completa (todos los meses de Inka hasta el cierre) y la vista toma el último cierre. Por eso NO va en `base_ton_atribuibles`, cuyos meses cerrados quedan fijos (frontera).
+- t por ciudad = promedio mensual de (codis 2026 − codis 2025) en los meses con dato en ambos años, enero..cierre, piso 0. Peso DEX = Inka DEX / codis de la ciudad en el mes (0 si codis no vendió; tope 100 % en la ciudad). Reparto al cliente por su participación en `toneladas_actual`. El neto puede ser negativo a nivel cliente.
+- Atipana y Dora son una sola DEX (Lima). Un fallo del cálculo no bloquea la carga principal: queda como alerta.
+- Antes del primer `cargar`: ejecutar la sección 8 de `sql/ddl_mediciones.sql` y completar `config/dex_ciudad.yaml`.

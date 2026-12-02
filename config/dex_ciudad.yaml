@@ -1,0 +1,11 @@
+# Ciudad de cada DEX para la penalización de Inka Chips (surtido). Clave: nom_compania tal como sale en base_ton_atribuibles.
+# Si una DEX con venta de Inka no está aquí, el cálculo se detiene y la lista (no se adivina la ciudad).
+dex_ciudad:
+  "DISTRIBUIDORA DORA (LIMA)": LIMA      # ex Atipana: una sola DEX
+  "ATIPANA DEX S.A.C.": LIMA
+  # COMPLETAR con el resto de DEX de surtido (mismos nombres que en base_ton_atribuibles), p. ej.:
+  # "FUERZADEX S.A.C.": LIMA
+  # "DEX PARDADEX S.A.C.": <ciudad>
+# Ciudades del Excel de codis que se tratan como otra (Lima incluye Callao)
+ciudades_equivalentes:
+  CALLAO: LIMA
