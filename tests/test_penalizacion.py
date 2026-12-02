@@ -100,3 +100,12 @@ def test_unir_a_ton_agrega_penalizado_y_deja_igual_lo_no_penalizado():
     out = pen.unir_a_ton(ton, pn).set_index('cod_cliente')
     assert out.loc['1', 'valor_atribuible_penalizado'] == 1.5 and out.loc['2', 'valor_atribuible_penalizado'] == 1 and out.loc['3', 'valor_atribuible_penalizado'] == 5
     assert pen.unir_a_ton(ton, None)['valor_atribuible_penalizado'].tolist() == [2, 1, 5]
+
+
+def test_hoja_toneladas_trae_las_columnas_penalizadas_junto_a_valor_atribuible():
+    from mediciones.salidas import _agregar_penalizacion
+    t = _ton([('1', 'DEX A', '2026-01-01', 3, 2), ('2', 'DEX A', '2026-01-01', 1, 1)])[['cod_cliente', 'des_categoria', 'periodo', 'valor_atribuible', 'toneladas_actual']]
+    pn = pd.DataFrame({'cod_cliente': ['1'], 'des_categoria': ['Snacks'], 'periodo': [pd.Timestamp('2026-01-01').date()], 'ton_a_quitar': [0.5]})
+    out = _agregar_penalizacion({'Toneladas': t}, pn)['Toneladas']
+    assert list(out.columns)[:5] == ['cod_cliente', 'des_categoria', 'periodo', 'valor_atribuible', 'ton_a_quitar'] and out['valor_atribuible_penalizado'].tolist() == [1.5, 1.0]
+    assert _agregar_penalizacion({'Toneladas': t}, None)['Toneladas'].equals(t)
