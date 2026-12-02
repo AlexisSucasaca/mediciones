@@ -28,13 +28,15 @@ PROGRAMA_PENALIZADO = 'surtido_motor'
 CLAVE_PEN = ['cod_cliente', 'des_categoria', 'periodo']
 
 # nombres aceptados en el Excel de las codis (se normalizan a ciudad / periodo / toneladas)
-_ALIAS = {'ciudad': ['ciudad', 'city', 'zona', 'region', 'región'],
+_ALIAS = {'ciudad': ['ciudad', 'provincia', 'city', 'zona', 'region', 'región'],
           'periodo': ['periodo', 'período', 'mes', 'fecha'],
-          'toneladas': ['toneladas', 'ton', 'tn', 'volumen', 'volumen_ton', 'peso_ton', 'peso']}
+          'toneladas': ['toneladas', 'volumen (tn)', 'volumen (ton)', 'ton', 'tn', 'volumen', 'volumen_ton', 'peso_ton', 'peso']}
 
 
 def _canon(s):
-    return str(s).strip().upper()
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(s).strip().upper())
+    return ''.join(c for c in t if not unicodedata.combining(c))
 
 
 def cargar_mapa_dex_ciudad(ruta_yaml):
@@ -60,7 +62,13 @@ def leer_codis(ruta, equivalentes=None):
         ren[origen] = destino
     d = df.rename(columns=ren)[['ciudad', 'periodo', 'toneladas']].copy()
     d['ciudad'] = d['ciudad'].map(_canon).replace(equivalentes or {})
-    d['periodo'] = pd.to_datetime(d['periodo']).dt.to_period('M').dt.to_timestamp()
+    per = d['periodo']
+    if pd.api.types.is_numeric_dtype(per):          # 202601
+        per = per.astype(int).astype(str)
+        d['periodo'] = pd.to_datetime(per, format='%Y%m')
+    else:
+        d['periodo'] = pd.to_datetime(per)
+    d['periodo'] = d['periodo'].dt.to_period('M').dt.to_timestamp()
     d['toneladas'] = pd.to_numeric(d['toneladas'], errors='coerce')
     return d.groupby(['ciudad', 'periodo'], as_index=False)['toneladas'].sum()
 

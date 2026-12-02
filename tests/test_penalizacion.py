@@ -84,3 +84,11 @@ def test_armar_para_carga_combina_publicado_y_nuevo_y_solo_inka(tmp_path):
     out, av = pen.armar_para_carga(pub, nuevo, tmp_path, '2026-02-01')
     assert sorted(out['cod_cliente']) == ['1', '1'] and sorted(out['periodo'].astype(str)) == ['2026-01-01', '2026-02-01']
     assert out['crecimiento_ciudad_ton'].iloc[0] == pytest.approx(30) and av == [] and (out['programa'] == 'surtido_motor').all()
+
+
+def test_leer_codis_formato_real_provincia_volumen_tn(tmp_path):
+    f = tmp_path / 'c.xlsx'
+    pd.DataFrame({'Periodo': [202601, 202601, 202501], 'Distribuidor': ['a', 'b', 'a'], 'Provincia': ['Huáncayo', 'HUANCAYO', 'Callao'],
+                  'Volumen (Tn)': [1.5, 2.0, 4.0]}).to_excel(f, index=False)
+    d = pen.leer_codis(f, {'CALLAO': 'LIMA'}).set_index(['ciudad', 'periodo'])['toneladas']
+    assert d[('HUANCAYO', pd.Timestamp('2026-01-01'))] == 3.5 and d[('LIMA', pd.Timestamp('2025-01-01'))] == 4.0
