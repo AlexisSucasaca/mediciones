@@ -300,6 +300,9 @@ sell_out['periodo'] = pd.to_datetime(sell_out['periodo']).dt.to_period('M').dt.t
 sell_out['nom_cliente_alicorp_actual'] = np.where(
     sell_out['nom_cliente_alicorp_actual'] == 'PACIFICO DEX SOCIEDAD ANONIMA CERRADA',
     'PACIFICO DEX SAC', sell_out['nom_cliente_alicorp_actual'])
+# Atipana pasó a llamarse Dora (nov-2026): una sola DEX en todo el historial (los clientes conservaron su código)
+sell_out['nom_cliente_alicorp_actual'] = sell_out['nom_cliente_alicorp_actual'].replace(
+    {'ATIPANA DEX S.A.C.': 'DISTRIBUIDORA DORA (LIMA)', 'DISTRIBUIDORA ATIPANA (LIMA)': 'DISTRIBUIDORA DORA (LIMA)', 'DORA DISTRIBUCIONES S.A.C.': 'DISTRIBUIDORA DORA (LIMA)'})   # nom_sucursal vigente
 
 sell_out_fec = sell_out.merge(
     cus_df[['cod_cliente', 'fec_creacion_mes', 'val_coordenada_x', 'val_coordenada_y']],

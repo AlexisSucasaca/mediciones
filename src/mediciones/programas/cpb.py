@@ -63,11 +63,16 @@ SEGMENTOS            = ["1 Oro+", "2 Oro", "3 Plata"]
 NEGOCIOS             = ["CP1"]          # definición cerrada: CP1 + categorías core (ver preflight 2.1)
 seg_map              = {"1 Oro+": 1, "2 Oro": 2, "3 Plata": 3}
 
-CLIENTES_CONTROL = [   # 14 DEX piloto (se filtran vía cr_cliente_alicorp.cod_cliente)
+CLIENTES_CONTROL = [   # 14 DEX piloto + Dora (se filtran vía cr_cliente_alicorp.cod_cliente)
     "1000001534", "1000036414", "1000037029", "1000009451", "1000049464",
     "1000009493", "1000000460", "1000036569", "1000054782", "1000037030",
     "1000009069", "1000035697", "1000036567", "1000009338",
+    "1000059582",   # DORA DISTRIBUCIONES (sucursal 317): cambio de nombre de ATIPANA DEX (1000001534, sucursal 243); opera desde nov-2026
 ]
+# Atipana -> Dora es UNA sola DEX en todo el historial: sus dos sucursales entran al universo (los clientes conservaron su código) y
+# comparten etiqueta de DEX (estrato de matching `nom_compania`). Se usa el nombre vigente.
+SUCURSALES_DORA = ("243", "317")      # 243 = ATIPANA (hasta oct-2026), 317 = DORA (desde nov-2026)
+NOM_DEX_DORA = "DISTRIBUIDORA DORA (LIMA)"
 
 CATEGORIAS_CP1_CORE = [
     "Aceites", "Cereales", "Detergentes", "Galletas", "Jabones de Lavar",
@@ -101,7 +106,7 @@ P_FIN_ACTUAL = pd.Timestamp(FECHA_FIN_ACTUAL).strftime("%Y-%m-01")
 P_INI_BASE = (pd.Timestamp(P_INI_ACTUAL) - pd.DateOffset(years=1)).strftime("%Y-%m-01")
 P_FIN_BASE = (pd.Timestamp(P_FIN_ACTUAL) - pd.DateOffset(years=1)).strftime("%Y-%m-01")
 
-assert len(CLIENTES_CONTROL) == 14, "CPB debe tener 14 DEX piloto"
+assert len(CLIENTES_CONTROL) == 15, "CPB debe tener 14 DEX piloto + Dora (ex Atipana, sucursal 317)"
 assert len(CATEGORIAS_CP1_CORE) == 11 and len(CATEGORIAS_SIN_GC) == 9
 CATEGORIAS = CATEGORIAS_CP1_CORE   # nombre común con CPM (lo usa la metodología compartida)
 
@@ -123,6 +128,7 @@ print(f"Ventana móvil de {VENTANA_MESES} meses | flag Perfecto disponible desde
 
 
 _CC  = ",".join(f"'{c}'" for c in CLIENTES_CONTROL)
+_SUC_DORA = ",".join(f"'{c}'" for c in SUCURSALES_DORA)
 _CAT = ",".join(f"'{c}'" for c in CATEGORIAS_CP1_CORE)
 _SEG = ",".join(f"'{s}'" for s in SEGMENTOS)
 _NEG = ",".join(f"'{n}'" for n in NEGOCIOS)
@@ -137,7 +143,9 @@ WITH sucursales_control AS (
 ),
 
 dim_sucursal AS (
-  SELECT DISTINCT cod_sucursal, nom_sucursal, des_region_sucursal
+  SELECT DISTINCT cod_sucursal,
+    IF(CAST(cod_sucursal AS STRING) IN ({_SUC_DORA}), '{NOM_DEX_DORA}', nom_sucursal) AS nom_sucursal,
+    des_region_sucursal
   FROM `{_DIM}.cr_cliente_alicorp`
 ),
 

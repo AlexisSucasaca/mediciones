@@ -152,6 +152,7 @@ SELECT
     MIN(s.periodo) min_periodo_cosecha,
     s.cod_cliente,
     CASE WHEN s.nom_compania='DISTRIBUIDORA ALIMENTOS DEL VALLE S.A.C.' THEN 'DISTRIBUIDORA SOL DEL VALLE S.A.C.' 
+         WHEN s.nom_compania IN ('ATIPANA DEX S.A.C.', 'DISTRIBUIDORA ATIPANA (LIMA)', 'DORA DISTRIBUCIONES S.A.C.') THEN 'DISTRIBUIDORA DORA (LIMA)'   -- Atipana pasó a llamarse Dora (nov-2026): una sola DEX (nom_sucursal vigente)
     ELSE s.nom_compania END nom_compania
 FROM `acpe-prod-dlk-shrd-gld.delivery_comercial_dex.cr_surtido_ideal` s
 WHERE  des_estrategia= 'CMP Impulso'
@@ -176,7 +177,7 @@ SELECT
    periodo,
    cod_cliente_dex cod_cliente,
    est_cliente,
-   c.nom_compania,
+   CASE WHEN c.nom_compania IN ('ATIPANA DEX S.A.C.', 'DISTRIBUIDORA ATIPANA (LIMA)', 'DORA DISTRIBUCIONES S.A.C.') THEN 'DISTRIBUIDORA DORA (LIMA)' ELSE c.nom_compania END AS nom_compania,   -- Atipana -> Dora: una sola DEX
    CASE WHEN des_categoria='Golosinas y Snacks SSCC' THEN 'Papas Fritas' ELSE des_categoria END AS des_categoria,
    COUNT(DISTINCT cod_material_actual) mix_sku,
    COUNT(DISTINCT cod_familia) mix_familia,
@@ -287,6 +288,7 @@ dex_oficina = {
     "VITALE DEX S.A.C.": "CM-NORTE / ORIENTE",
     "MED DISTRIBUCIONES EMPRESA INDIVIDUAL DE RESPONSABILIDAD LIMITADA": "CM-NORTE / ORIENTE",
     "ATIPANA DEX S.A.C.": "CM-LIMA / NS CHICO",
+    "DISTRIBUIDORA DORA (LIMA)": "CM-LIMA / NS CHICO",   # ex ATIPANA DEX: las consultas unifican Atipana y Dora a este nombre (nom_sucursal vigente)
     "ROSET DISTRIBUCIONES EMPRESA INDIVIDUAL DE RESPONSABILIDAD LIMITADA": "CM-SUR / CENTRO",
     "DIXIAL S.A.C.": "CM-LIMA / NS CHICO",
     "DEX PARDADEX S.A.C.": "CM-NORTE / ORIENTE",
@@ -373,7 +375,7 @@ sell_out_cosecha_roma_seg['des_segmento_estrategica']=sell_out_cosecha_roma_seg[
 # quitar dex con surtido que no tienen surtido
 dex = ['D.L.F. MEDINA RIVERA S.A.', 'DISTRIBUIDORA CUNZA S.A.',
        'DISTRIBUCIONES EXCLUSIVAS DEL SUR SOCIEDAD ANONIMA CERRADA',
-       'ATIPANA DEX S.A.C.', 'DEX PARDADEX S.A.C.', 'FUERZADEX S.A.C.',
+       'ATIPANA DEX S.A.C.', 'DISTRIBUIDORA DORA (LIMA)', 'DEX PARDADEX S.A.C.', 'FUERZADEX S.A.C.',
        'MBA DEX SOCIEDAD ANONIMA CERRADA',
        'ROSET DISTRIBUCIONES EMPRESA INDIVIDUAL DE RESPONSABILIDAD LIMITADA',
        'ATUQ DEX S.A.C.', 'DISTRIBUIDORA SOL DEL VALLE S.A.C.']
