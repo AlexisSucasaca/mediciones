@@ -32,4 +32,4 @@ VALOR = {T_TON: 'valor_atribuible', T_BRE: 'did_kg', T_ESP: 'cod_cliente_espejo'
 T_PEN = 'base_penalizacion_inkachips'
 COLS_PEN = ['programa', 'cod_cliente', 'cod_cliente_dex', 'nom_compania', 'des_categoria', 'periodo', 'ciudad',
             'toneladas_actual', 'valor_atribuible', 'crecimiento_ciudad_ton', 'ton_codis_ciudad', 'peso_dex',
-            'ton_a_quitar', 'valor_atribuible_neto'] + COLS_TEC
+            'ton_a_quitar', 'valor_atribuible_penalizado'] + COLS_TEC

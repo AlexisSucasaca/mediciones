@@ -435,6 +435,7 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
             # lo que ya está publicado manda para los meses cerrados; lo nuevo de este cierre (incl. provisionales) lo reemplaza
             pen, avisos_pen = penalizacion.armar_para_carga(pub_inka, r['cargar_ton'], raiz, mes)
             r['cargar_pen'] = pen
+            r['ton_penalizado'] = penalizacion.unir_a_ton(r['cargar_ton'], pen)      # para revisar en dry_run: toneladas + valor_atribuible_penalizado
             for a in avisos_pen:
                 _say(verbose, f'[{p}] ⚠ {a}')
             if len(pen):

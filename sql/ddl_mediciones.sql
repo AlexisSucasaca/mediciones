@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS `acpe-dev-uc-sandbox-aa.mediciones.base_penalizacion_
   ton_codis_ciudad        FLOAT64 OPTIONS (description = 'Toneladas de las codis de la ciudad en ese mes'),
   peso_dex                FLOAT64 OPTIONS (description = 'Toneladas de Inka de la DEX / toneladas de codis de la ciudad en el mes (topado)'),
   ton_a_quitar            FLOAT64 OPTIONS (description = 'Penalización del cliente-mes = t x peso_dex x participación del cliente en la DEX'),
-  valor_atribuible_neto   FLOAT64 OPTIONS (description = 'valor_atribuible - ton_a_quitar (puede ser negativo a nivel cliente)'),
+  valor_atribuible_penalizado   FLOAT64 OPTIONS (description = 'valor_atribuible - ton_a_quitar (puede ser negativo a nivel cliente)'),
   periodo_reporte         DATE      NOT NULL,
   corrida_id              STRING    NOT NULL,
   version                 INT64     NOT NULL,
@@ -373,11 +373,11 @@ FROM (
 )
 WHERE periodo_reporte = _rep_max;
 
--- Toneladas vigentes con el neto: las filas de Inka llevan valor_atribuible_neto y ton_a_quitar; el resto queda con neto = valor_atribuible.
-CREATE OR REPLACE VIEW `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_neto_vigente` AS
+-- Toneladas vigentes con el valor penalizado: las filas de Inka llevan valor_atribuible_penalizado y ton_a_quitar; el resto queda con penalizado = valor_atribuible.
+CREATE OR REPLACE VIEW `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_penalizado_vigente` AS
 SELECT t.*,
-       IFNULL(p.ton_a_quitar, 0)                           AS ton_a_quitar_inkachips,
-       t.valor_atribuible - IFNULL(p.ton_a_quitar, 0)      AS valor_atribuible_neto
+       IFNULL(p.ton_a_quitar, 0)                           AS ton_a_quitar,
+       t.valor_atribuible - IFNULL(p.ton_a_quitar, 0)      AS valor_atribuible_penalizado
 FROM `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_vigente` t
 LEFT JOIN `acpe-dev-uc-sandbox-aa.mediciones.vw_base_penalizacion_inkachips_vigente` p
   ON p.programa = t.programa AND p.cod_cliente = t.cod_cliente AND p.des_categoria = t.des_categoria AND p.periodo = t.periodo;

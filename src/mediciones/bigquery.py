@@ -301,6 +301,14 @@ def exportar_vigente(cli, programa, mes, carpeta='exportes'):
         from google.cloud import bigquery as _bq
         cfg = _bq.QueryJobConfig(query_parameters=[_bq.ScalarQueryParameter('p', 'STRING', programa)])
         df = cli.query(sql_vigente(tabla, hasta=mes), job_config=cfg).to_dataframe()   # lo vigente a ese cierre (ver frontera.py)
+        if tabla == T_TON:                       # columnas de la penalización de Inka Chips (solo surtido); si la tabla aún no existe, el export sale sin ellas
+            try:
+                from . import penalizacion
+                pen = cli.query(f'SELECT cod_cliente, des_categoria, periodo, ton_a_quitar FROM `{PROYECTO}.{DATASET}.vw_base_penalizacion_inkachips_vigente` WHERE programa = @p',
+                                job_config=cfg).to_dataframe()
+                df = penalizacion.unir_a_ton(df, pen)
+            except Exception:
+                pass
         for c in df.select_dtypes(include=['datetimetz']).columns:
             df[c] = df[c].dt.tz_localize(None)
         ruta = os.path.join(carpeta, f'{tabla}_{programa}_{mes:%Y%m}.xlsx')

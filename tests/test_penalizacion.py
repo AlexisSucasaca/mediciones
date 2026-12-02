@@ -39,7 +39,7 @@ def test_reparto_por_participacion_y_suma_de_la_dex():
     assert d['peso_dex'].iloc[0] == pytest.approx(4 / 120)
     assert d['ton_a_quitar'].sum() == pytest.approx(20 * 4 / 120)               # t x peso de la DEX
     assert d.loc['1', 'ton_a_quitar'] == pytest.approx(20 * 3 / 120)
-    assert d.loc['1', 'valor_atribuible_neto'] == pytest.approx(2 - 20 * 3 / 120)
+    assert d.loc['1', 'valor_atribuible_penalizado'] == pytest.approx(2 - 20 * 3 / 120)
     assert (d['valor_atribuible'] == pd.Series({'1': 2, '2': 1})).all()         # el incremental no se toca
 
 
@@ -92,3 +92,11 @@ def test_leer_codis_formato_real_provincia_volumen_tn(tmp_path):
                   'Volumen (Tn)': [1.5, 2.0, 4.0]}).to_excel(f, index=False)
     d = pen.leer_codis(f, {'CALLAO': 'LIMA'}).set_index(['ciudad', 'periodo'])['toneladas']
     assert d[('HUANCAYO', pd.Timestamp('2026-01-01'))] == 3.5 and d[('LIMA', pd.Timestamp('2025-01-01'))] == 4.0
+
+
+def test_unir_a_ton_agrega_penalizado_y_deja_igual_lo_no_penalizado():
+    ton = _ton([('1', 'DEX A', '2026-01-01', 3, 2), ('2', 'DEX A', '2026-01-01', 1, 1), ('3', 'DEX A', '2026-02-01', 1, 5)])
+    pn = pd.DataFrame({'cod_cliente': ['1'], 'des_categoria': ['Snacks'], 'periodo': [pd.Timestamp('2026-01-01').date()], 'ton_a_quitar': [0.5]})
+    out = pen.unir_a_ton(ton, pn).set_index('cod_cliente')
+    assert out.loc['1', 'valor_atribuible_penalizado'] == 1.5 and out.loc['2', 'valor_atribuible_penalizado'] == 1 and out.loc['3', 'valor_atribuible_penalizado'] == 5
+    assert pen.unir_a_ton(ton, None)['valor_atribuible_penalizado'].tolist() == [2, 1, 5]

@@ -121,7 +121,7 @@ def calcular_penalizacion(ton, codis, cierre, mapa_dex_ciudad):
     d['peso_dex'] = (dex_mes / venta_cod * tope.fillna(1.0)).fillna(0.0)
     share = (d['toneladas_actual'] / dex_mes.where(dex_mes > 0)).fillna(0.0)    # participación del cliente en su DEX-mes
     d['ton_a_quitar'] = d['crecimiento_ciudad_ton'] * d['peso_dex'] * share
-    d['valor_atribuible_neto'] = d['valor_atribuible'] - d['ton_a_quitar']
+    d['valor_atribuible_penalizado'] = d['valor_atribuible'] - d['ton_a_quitar']
     d['ton_codis_ciudad'] = d['ton_codis_ciudad'].fillna(0.0)
     return d
 
@@ -168,3 +168,22 @@ def armar_para_carga(ton_publicado, ton_nuevo, raiz, cierre, programa=PROGRAMA_P
     det['programa'] = programa
     det['periodo'] = det['periodo'].dt.date
     return det[[c for c in COLS_PEN if c in det.columns]], avisos(codis, cierre)
+
+
+def unir_a_ton(ton, pen):
+    """
+    Agrega a las toneladas por cliente-categoría-mes `ton_a_quitar` y `valor_atribuible_penalizado` (= valor_atribuible - ton_a_quitar).
+    Las filas sin penalización (no Inka, o meses sin penalizar) quedan con ton_a_quitar = 0, es decir penalizado = valor_atribuible.
+    """
+    t = ton.copy()
+    cols = ['cod_cliente', 'des_categoria', 'periodo']
+    if pen is None or len(pen) == 0:
+        t['ton_a_quitar'] = 0.0
+    else:
+        p = pen[cols + ['ton_a_quitar']].copy()
+        p['periodo'] = pd.to_datetime(p['periodo'])
+        t['_per'] = pd.to_datetime(t['periodo'])
+        t = t.merge(p.rename(columns={'periodo': '_per'}), on=['cod_cliente', 'des_categoria', '_per'], how='left').drop(columns='_per')
+        t['ton_a_quitar'] = t['ton_a_quitar'].fillna(0.0)
+    t['valor_atribuible_penalizado'] = t['valor_atribuible'] - t['ton_a_quitar']
+    return t
