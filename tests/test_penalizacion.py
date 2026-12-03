@@ -109,3 +109,10 @@ def test_hoja_toneladas_trae_las_columnas_penalizadas_junto_a_valor_atribuible()
     out = _agregar_penalizacion({'Toneladas': t}, pn)['Toneladas']
     assert list(out.columns)[:5] == ['cod_cliente', 'des_categoria', 'periodo', 'valor_atribuible', 'ton_a_quitar'] and out['valor_atribuible_penalizado'].tolist() == [1.5, 1.0]
     assert _agregar_penalizacion({'Toneladas': t}, None)['Toneladas'].equals(t)
+
+
+def test_ninguna_referencia_al_nombre_antiguo_de_la_columna():
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parents[1]
+    restos = [str(f) for f in list((raiz / 'src').rglob('*.py')) + [raiz / 'sql' / 'ddl_mediciones.sql'] if 'valor_atribuible_neto' in f.read_text(encoding='utf-8')]
+    assert restos == []

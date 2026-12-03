@@ -440,11 +440,11 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
                 _say(verbose, f'[{p}] ⚠ {a}')
             if len(pen):
                 _say(verbose, f"[{p}] penalización Inka Chips: {len(pen):,} filas, {pen['ton_a_quitar'].sum():,.3f} t a quitar de "
-                              f"{pen['valor_atribuible'].sum():,.3f} t atribuibles de Inka (neto {pen['valor_atribuible_neto'].sum():,.3f} t)")
+                              f"{pen['valor_atribuible'].sum():,.3f} t atribuibles de Inka (neto {pen['valor_atribuible_penalizado'].sum():,.3f} t)")
                 log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'penalizacion', 'ton_a_quitar', float(pen['ton_a_quitar'].sum())))
                 log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'penalizacion', 'valor_atribuible_inka', float(pen['valor_atribuible'].sum())))
         except Exception as e:          # la penalización es un complemento: un fallo aquí se informa, no tumba la medición
-            r['cargar_pen'] = None
+            r['cargar_pen'] = r['ton_penalizado'] = None
             r['alertas'].append(f'penalización de Inka Chips no calculada: {e}')
             _say(verbose, f'[{p}] ⚠ penalización de Inka Chips no calculada: {e}')
 
