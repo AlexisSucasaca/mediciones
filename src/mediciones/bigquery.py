@@ -24,6 +24,17 @@ def leer_publicado(cli, tabla, programa):
     return df
 
 
+def leer_inka_vigente(cli, programa):
+    """Filas de Inka Chips (diferencial YoY) vigentes del programa, con lo que necesita la penalización."""
+    from google.cloud import bigquery
+    q = (f'SELECT cod_cliente, cod_cliente_dex, nom_compania, des_categoria, periodo, toneladas_actual, valor_atribuible, flg_estado_yoy '
+         f"FROM `{PROYECTO}.{DATASET}.vw_{T_TON}_vigente` WHERE programa = @p AND flg_estado_yoy = 'cien_pct_atribuible_sin_control'")
+    cfg = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter('p', 'STRING', programa)])
+    df = cli.query(q, job_config=cfg).to_dataframe()
+    df['periodo'] = pd.to_datetime(df['periodo'])
+    return df
+
+
 def leer_rebanada(cli, tabla, programa, periodo_reporte, dataset=None):
     """Todas las columnas de lo que publicó un cierre (su última versión): la base para completar o corregir esa publicación."""
     from google.cloud import bigquery
@@ -87,7 +98,7 @@ def cargar_df(cli, df, tabla, dataset=None):
     return len(df)
 
 
-TABLAS_ESQUEMA = {'base_ton_atribuibles': 'COLS_TON', 'base_brechas': 'COLS_BRE', 'base_espejos': 'COLS_ESP', 'log_metricas_ejecucion': 'COLS_LOG'}   # el motor escribe en las 4
+TABLAS_ESQUEMA = {'base_ton_atribuibles': 'COLS_TON', 'base_brechas': 'COLS_BRE', 'base_espejos': 'COLS_ESP', 'log_metricas_ejecucion': 'COLS_LOG', 'base_penalizacion_inkachips': 'COLS_PEN'}   # el motor escribe en las 5
 
 
 def _tipos_ddl():
@@ -290,6 +301,14 @@ def exportar_vigente(cli, programa, mes, carpeta='exportes'):
         from google.cloud import bigquery as _bq
         cfg = _bq.QueryJobConfig(query_parameters=[_bq.ScalarQueryParameter('p', 'STRING', programa)])
         df = cli.query(sql_vigente(tabla, hasta=mes), job_config=cfg).to_dataframe()   # lo vigente a ese cierre (ver frontera.py)
+        if tabla == T_TON:                       # columnas de la penalización de Inka Chips (solo surtido); si la tabla aún no existe, el export sale sin ellas
+            try:
+                from . import penalizacion
+                pen = cli.query(f'SELECT cod_cliente, des_categoria, periodo, ton_a_quitar FROM `{PROYECTO}.{DATASET}.vw_base_penalizacion_inkachips_vigente` WHERE programa = @p',
+                                job_config=cfg).to_dataframe()
+                df = penalizacion.unir_a_ton(df, pen)
+            except Exception:
+                pass
         for c in df.select_dtypes(include=['datetimetz']).columns:
             df[c] = df[c].dt.tz_localize(None)
         ruta = os.path.join(carpeta, f'{tabla}_{programa}_{mes:%Y%m}.xlsx')

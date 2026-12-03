@@ -22,9 +22,9 @@ from typing import Optional
 
 import pandas as pd
 
-from . import bigquery, estado_local, frontera, incremental, normalizacion, pares, trazabilidad, ub
+from . import bigquery, estado_local, frontera, incremental, normalizacion, penalizacion, pares, trazabilidad, ub
 from .ejecucion import ejecutar_familia, nueva_corrida_id, script_de_programa
-from .esquema import T_BRE, T_ESP, T_TON
+from .esquema import T_BRE, T_ESP, T_PEN, T_TON
 from .registro import cargar_registro
 
 
@@ -47,6 +47,9 @@ class ServiciosBQ:
 
     def leer_pares(self, programa):
         return bigquery.leer_pares(self.cli, programa)
+
+    def leer_inka_vigente(self, programa):
+        return bigquery.leer_inka_vigente(self.cli, programa)
 
     def ultima_version(self, tabla, programa, periodo_reporte):
         return bigquery.ultima_version(self.cli, tabla, programa, periodo_reporte)
@@ -422,6 +425,29 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
             if cob['pct_cobertura_ub'] < 90 or not 0.9 <= cob['ton_detalle_vs_base'] <= 1.1:
                 _say(verbose, f'   ⚠ [{p}] cobertura de UB baja o toneladas del detalle DEX distintas a las del motor: revisar antes de cargar')
 
+    # ── Etapa 3c: penalización de Inka Chips (solo surtido; no bloquea la carga principal) ──
+    for p in programas:
+        r = res[p]
+        if p != penalizacion.PROGRAMA_PENALIZADO or 'cargar_ton' not in r or r['errores'] or 'error' in r:
+            continue
+        try:
+            pub_inka = servicios.leer_inka_vigente(p) if servicios is not None and hasattr(servicios, 'leer_inka_vigente') else None
+            # lo que ya está publicado manda para los meses cerrados; lo nuevo de este cierre (incl. provisionales) lo reemplaza
+            pen, avisos_pen = penalizacion.armar_para_carga(pub_inka, r['cargar_ton'], raiz, mes)
+            r['cargar_pen'] = pen
+            r['ton_penalizado'] = penalizacion.unir_a_ton(r['cargar_ton'], pen)      # para revisar en dry_run: toneladas + valor_atribuible_penalizado
+            for a in avisos_pen:
+                _say(verbose, f'[{p}] ⚠ {a}')
+            if len(pen):
+                _say(verbose, f"[{p}] penalización Inka Chips: {len(pen):,} filas, {pen['ton_a_quitar'].sum():,.3f} t a quitar de "
+                              f"{pen['valor_atribuible'].sum():,.3f} t atribuibles de Inka (neto {pen['valor_atribuible_penalizado'].sum():,.3f} t)")
+                log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'penalizacion', 'ton_a_quitar', float(pen['ton_a_quitar'].sum())))
+                log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'penalizacion', 'valor_atribuible_inka', float(pen['valor_atribuible'].sum())))
+        except Exception as e:          # la penalización es un complemento: un fallo aquí se informa, no tumba la medición
+            r['cargar_pen'] = r['ton_penalizado'] = None
+            r['alertas'].append(f'penalización de Inka Chips no calculada: {e}')
+            _say(verbose, f'[{p}] ⚠ penalización de Inka Chips no calculada: {e}')
+
     # ── Etapa 4: cargar ──
     if modo == 'cargar':
         for p in programas:
@@ -451,6 +477,20 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
                 log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'carga', f'{tabla}.filas_cargadas', n))
                 log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'carga', f'{tabla}.version', version))
                 _say(verbose, f'[{p}] {tabla}: {n:,} filas cargadas (version {version})')
+            pen = res[p].get('cargar_pen')
+            if pen is not None and len(pen):          # tabla completa de Inka hasta el cierre; la vista vigente toma el último cierre
+                try:
+                    ultima = servicios.ultima_version(T_PEN, p, periodo_reporte)
+                    if ultima and not reproceso:
+                        _say(verbose, f'[{p}] {T_PEN}: este cierre ya está publicado (version {ultima}); no se vuelve a cargar')
+                    else:
+                        version = (ultima or 0) + 1
+                        n = servicios.cargar(pen.assign(periodo_reporte=pd.Timestamp(periodo_reporte).date(), corrida_id=co.corrida_id, version=version,
+                                                        config_hash=res[p].get('config_hash'), fecha_carga=pd.Timestamp.now(tz='UTC')), T_PEN)
+                        log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'carga', f'{T_PEN}.filas_cargadas', n))
+                        _say(verbose, f'[{p}] {T_PEN}: {n:,} filas cargadas (version {version})')
+                except Exception as e:
+                    _say(verbose, f'[{p}] ⚠ {T_PEN} NO se cargó ({e}); la medición principal sí quedó publicada. Ejecuta el DDL (sección 8) y reintenta con reproceso')
             if reproceso:
                 log.append(bigquery.fila_log(co.corrida_id, p, periodo_reporte, 'carga', 'reproceso', 1, motivo[:500]))
             res[p]['cargado'] = True

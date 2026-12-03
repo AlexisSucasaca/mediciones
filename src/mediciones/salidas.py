@@ -238,6 +238,33 @@ def _a_bigquery(cli, bases, programa, desde, hasta, dataset_destino, sufijo=''):
     return filas
 
 
+def _agregar_penalizacion(bases, pen):
+    """Agrega a la hoja 'Toneladas' `ton_a_quitar` y `valor_atribuible_penalizado` (penalización de Inka Chips, solo surtido), junto a `valor_atribuible`."""
+    t = bases.get('Toneladas')
+    if pen is None or len(pen) == 0 or t is None or len(t) == 0:
+        return bases
+    from .penalizacion import unir_a_ton
+    u = unir_a_ton(t, pen)
+    cols = [c for c in t.columns]
+    i = cols.index('valor_atribuible') + 1 if 'valor_atribuible' in cols else len(cols)
+    cols = cols[:i] + ['ton_a_quitar', 'valor_atribuible_penalizado'] + cols[i:]
+    bases['Toneladas'] = u[cols]
+    return bases
+
+
+def _leer_penalizacion(cli, programa):
+    """Penalización vigente publicada (vista); None si no hay cliente o la tabla aún no existe."""
+    if cli is None:
+        return None
+    try:
+        from . import bigquery as _bq
+        from google.cloud import bigquery as _g
+        q = (f'SELECT cod_cliente, des_categoria, periodo, ton_a_quitar FROM `{_bq.PROYECTO}.{_bq.DATASET}.vw_base_penalizacion_inkachips_vigente` WHERE programa = @p')
+        return cli.query(q, job_config=_g.QueryJobConfig(query_parameters=[_g.ScalarQueryParameter('p', 'STRING', programa)])).to_dataframe()
+    except Exception:
+        return None
+
+
 def exportar(programas, desde=None, hasta=None, modo='vigente', destino='excel', raiz='.', carpeta='exportes', cli=None,
              dataset_origen=None, dataset_destino='mediciones_reporte', leer=None, registro=None, verbose=True):
     """
@@ -266,6 +293,8 @@ def exportar(programas, desde=None, hasta=None, modo='vigente', destino='excel',
     for p in programas:
         bases = armar_bases(p, leer(T_TON, p, desde, hasta, modo), leer(T_BRE, p, desde, hasta, modo), leer(T_ESP, p, desde, hasta, modo),
                             modo=modo, prog=registro.get(p) if registro else None)
+        if p == 'surtido_motor':
+            bases = _agregar_penalizacion(bases, _leer_penalizacion(cli, p))
         r = {'filas': {h: (0 if d is None else len(d)) for h, d in bases.items()}}
         if destino in ('excel', 'ambos'):
             r['excel'] = str(_a_excel(bases, Path(raiz) / carpeta / f'{p}_{modo}_{rango_txt}.xlsx'))
@@ -320,6 +349,7 @@ def vista_previa(corrida, desde=None, hasta=None, raiz='.', carpeta='exportes', 
             comb = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame()
             tablas[k] = vigente_local(comb) if len(comb) else comb
         bases = armar_bases(p, tablas['ton'], tablas['bre'], tablas['esp'], modo='vigente', prog=registro.get(p) if registro else None)
+        bases = _agregar_penalizacion(bases, r.get('cargar_pen'))        # la penalización de ESTE cierre (tabla completa de Inka hasta el cierre)
         ruta = _a_excel(bases, Path(raiz) / carpeta / f'vista_previa_{mes:%Y%m}' / f'{p}_vista_previa_{rango_txt}.xlsx')
         t = bases['Toneladas']
         nuevo_mes = t[pd.to_datetime(t['periodo_reporte']) == mes] if len(t) else t

@@ -1,0 +1,18 @@
+# Ciudad de cada DEX para la penalización de Inka Chips (surtido). Clave: nom_compania tal como sale en base_ton_atribuibles.
+# Mapeo tomado del análisis de penalización (penalizacion_inkachips.ipynb). La ciudad debe escribirse igual que en data_codis.xlsx (sin importar mayúsculas).
+# Si una DEX con venta de Inka no está aquí, el cálculo se detiene y la lista (no se adivina la ciudad).
+dex_ciudad:
+  "DISTRIBUIDORA DORA (LIMA)": LIMA      # ex Atipana: una sola DEX
+  "ATIPANA DEX S.A.C.": LIMA
+  "FUERZADEX S.A.C.": LIMA
+  "D.L.F. MEDINA RIVERA S.A.": LIMA
+  "DISTRIBUIDORA CUNZA S.A.": LIMA
+  "DISTRIBUCIONES EXCLUSIVAS DEL SUR SOCIEDAD ANONIMA CERRADA": CUSCO
+  "DEX PARDADEX S.A.C.": CHICLAYO
+  "ROSET DISTRIBUCIONES EMPRESA INDIVIDUAL DE RESPONSABILIDAD LIMITADA": AREQUIPA
+  "MBA DEX SOCIEDAD ANONIMA CERRADA": HUANCAYO
+  "DISTRIBUIDORA SOL DEL VALLE S.A.C.": TRUJILLO
+  "ATUQ DEX S.A.C.": PIURA
+# Ciudades del Excel de codis que se tratan como otra (Lima incluye Callao)
+ciudades_equivalentes:
+  CALLAO: LIMA

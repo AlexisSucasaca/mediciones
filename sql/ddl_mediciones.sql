@@ -330,3 +330,54 @@ GROUP BY programa, cod_cliente_accion, des_categoria, cosecha_grupo, cod_cliente
 --   FROM `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_vigente`
 --   WHERE toneladas_actual > 0 AND valor_atribuible > toneladas_actual
 --   GROUP BY 1, 2;
+
+
+-- ── 8) Penalización de Inka Chips (solo surtido; escenario B: crecimiento 2026 vs 2025 de las codis) ──────────────
+-- El valor_atribuible de base_ton_atribuibles NO se modifica: aquí queda cuánto se descuenta por crecimiento natural del mercado.
+-- La tasa de crecimiento cambia cada cierre, así que cada cierre republica la tabla COMPLETA (todos los meses de Inka hasta el cierre).
+-- La vista vigente toma el último periodo_reporte y su última versión.
+CREATE TABLE IF NOT EXISTS `acpe-dev-uc-sandbox-aa.mediciones.base_penalizacion_inkachips` (
+  programa                STRING  NOT NULL,
+  cod_cliente             STRING  NOT NULL,
+  cod_cliente_dex         STRING,
+  nom_compania            STRING,
+  des_categoria           STRING  NOT NULL,
+  periodo                 DATE    NOT NULL,
+  ciudad                  STRING  OPTIONS (description = 'Ciudad de la DEX (config/dex_ciudad.yaml); Lima incluye Callao'),
+  toneladas_actual        FLOAT64,
+  valor_atribuible        FLOAT64 OPTIONS (description = 'Incremental de Inka (YoY) tal como está en base_ton_atribuibles'),
+  crecimiento_ciudad_ton  FLOAT64 OPTIONS (description = 'Crecimiento natural t de la ciudad (promedio mensual codis 2026 vs 2025, piso 0)'),
+  ton_codis_ciudad        FLOAT64 OPTIONS (description = 'Toneladas de las codis de la ciudad en ese mes'),
+  peso_dex                FLOAT64 OPTIONS (description = 'Toneladas de Inka de la DEX / toneladas de codis de la ciudad en el mes (topado)'),
+  ton_a_quitar            FLOAT64 OPTIONS (description = 'Penalización del cliente-mes = t x peso_dex x participación del cliente en la DEX'),
+  valor_atribuible_penalizado   FLOAT64 OPTIONS (description = 'valor_atribuible - ton_a_quitar (puede ser negativo a nivel cliente)'),
+  periodo_reporte         DATE      NOT NULL,
+  corrida_id              STRING    NOT NULL,
+  version                 INT64     NOT NULL,
+  config_hash             STRING,
+  fecha_carga             TIMESTAMP NOT NULL
+)
+PARTITION BY DATE_TRUNC(periodo, MONTH)
+CLUSTER BY programa, cod_cliente
+OPTIONS (description = 'Penalización por crecimiento natural del mercado al atribuible de Inka Chips. Append-only; usar vw_base_penalizacion_inkachips_vigente');
+
+CREATE OR REPLACE VIEW `acpe-dev-uc-sandbox-aa.mediciones.vw_base_penalizacion_inkachips_vigente` AS
+SELECT * EXCEPT (_rep_max)
+FROM (
+  SELECT *, MAX(periodo_reporte) OVER (PARTITION BY programa) AS _rep_max
+  FROM (
+    SELECT *
+    FROM `acpe-dev-uc-sandbox-aa.mediciones.base_penalizacion_inkachips`
+    QUALIFY version = MAX(version) OVER (PARTITION BY programa, periodo_reporte)
+  )
+)
+WHERE periodo_reporte = _rep_max;
+
+-- Toneladas vigentes con el valor penalizado: las filas de Inka llevan valor_atribuible_penalizado y ton_a_quitar; el resto queda con penalizado = valor_atribuible.
+CREATE OR REPLACE VIEW `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_penalizado_vigente` AS
+SELECT t.*,
+       IFNULL(p.ton_a_quitar, 0)                           AS ton_a_quitar,
+       t.valor_atribuible - IFNULL(p.ton_a_quitar, 0)      AS valor_atribuible_penalizado
+FROM `acpe-dev-uc-sandbox-aa.mediciones.vw_base_ton_atribuibles_vigente` t
+LEFT JOIN `acpe-dev-uc-sandbox-aa.mediciones.vw_base_penalizacion_inkachips_vigente` p
+  ON p.programa = t.programa AND p.cod_cliente = t.cod_cliente AND p.des_categoria = t.des_categoria AND p.periodo = t.periodo;
