@@ -81,7 +81,7 @@ def _ub_notebook(d, u, con_compra):
     estados = set(d['flg_estado_yoy'].dropna().unique())
     if estados & {'antiguo', 'nuevo'}:                                   # familia mensual (CPB/CPM): sus estados tal cual
         ant_m, nue_m = d['flg_estado_yoy'] == 'antiguo', d['flg_estado_yoy'] == 'nuevo'
-        ton_nuevo = d['toneladas_actual']                                 # a un 'nuevo' se le atribuye todo lo que compra: valor_atribuible == toneladas_actual
+        ton_nuevo = d['valor_atribuible'].fillna(0.0)                     # lo atribuido al 'nuevo': todo lo que compra (valor == toneladas_actual) o, con estrato_base_cero, la parte que respalda la brecha de su estrato
     else:
         # cosechas (surtido/Champion) usan otros estados (normal, reactivado, no_existia_periodo_pasado, sin_compra_ambos, ...):
         # mismo criterio de fondo que 'antiguo'/'nuevo' en CPB/CPM: si el cliente tenía toneladas el año anterior.

@@ -25,6 +25,13 @@ from mediciones.parametros import (  # parámetros metodológicos comunes a las 
     N_BOOT,
     SEED_BOOT,
 )
+# Interruptor del estrato base cero (nuevos/recuperados con contrafactual y su brecha por grupo): lo inyecta el runner desde config/programas.yaml
+# (`estrato_base_cero`). Apagado, el motor produce EXACTAMENTE lo de antes (los nuevos se atribuyen al 100%).
+ESTRATO_BASE_CERO = bool(globals().get('ESTRATO_BASE_CERO', False))
+from mediciones import tipos_mensual as tm   # tipos de cliente y brechas por grupo (ver el docstring del módulo)
+B0 = {}                                       # (mes, categoría) -> pool de clientes con base cero (acción y control), solo con ESTRATO_BASE_CERO
+
+
 def construir_pool(t, cat):
     """Pool de la celda (mes t × categoría): trayectoria móvil [t-12, t-1] en kg + embudo de limpieza."""
     min_meses = MIN_MESES_POR_CATEGORIA.get(cat, MIN_MESES_DEFAULT)
@@ -63,6 +70,11 @@ def construir_pool(t, cat):
                            "des_oficina": nu["des_oficina"].to_numpy(), "nom_compania": nu["nom_compania"].to_numpy(),
                            "des_segmento_transaccional": nu["des_segmento_transaccional"].to_numpy(),
                            "toneladas_actual": (nu["actual_kg"] / 1000).to_numpy()})
+    b0 = None
+    if ESTRATO_BASE_CERO:     # estrato base cero: AC y CT con base 0 en t-12 (los AC que compran son los 'nuevos' de arriba, más los que aún no compran)
+        b0 = pool.loc[es_base0, ["rol", "des_oficina", "nom_compania", "des_segmento_transaccional", "actual_kg", "n_meses", "peso_12m"]].copy()
+        _fec = df_uni["fec_creacion"].reindex(b0.index).to_numpy() if "fec_creacion" in df_uni.columns else np.full(len(b0), np.datetime64("NaT"))
+        b0["nuevo"] = tm.marcar_nuevo(_fec, t - pd.DateOffset(months=12))
     pool = pool[~es_base0]
     _snap("e2", "2. Antiguos (compraron en t-12)", pool)
 
@@ -106,7 +118,7 @@ def construir_pool(t, cat):
     diag = {"periodo": t, "categoria": cat, "AC": len(ac),
             "AC_con_meses_perfecto_en_ventana": int((ac["n_perf_vent"] > 0).sum()),
             "AC_perfecto_en_base": (int(FLAG.loc[ac.index, tb].sum()) if tb >= pd.Timestamp(P_INI_FLAG) else np.nan)}
-    return {"pool": pool, "funnel": fn, "nuevos": nuevos, "excl": pd.concat(excl, ignore_index=True),
+    return {"pool": pool, "funnel": fn, "nuevos": nuevos, "base0": b0, "excl": pd.concat(excl, ignore_index=True),
             "sens": sens, "outl": outl, "diag": diag}
 
 
@@ -123,6 +135,8 @@ for t_ in meses_calc:
     for cat_ in CATEGORIAS:
         r_ = construir_pool(t_, cat_)
         POOLS[(t_, cat_)] = r_["pool"]
+        if r_["base0"] is not None:
+            B0[(t_, cat_)] = r_["base0"]
         _f += r_["funnel"]; _n.append(r_["nuevos"]); _e.append(r_["excl"]); _s += r_["sens"]; _d.append(r_["diag"])
         if r_["outl"] is not None:
             _o.append(r_["outl"])
@@ -580,6 +594,37 @@ display(df_brechas.pivot(index="des_categoria", columns="periodo_str", values="a
 
 
 # =============================================================================
+# N2b. TIPOS DE CLIENTE (pedido de Clau): brechas por grupo con el control abierto en los mismos grupos que la acción. Solo con ESTRATO_BASE_CERO.
+#   pares: recurrentes + abandonadores = brecha integral de los pares (aditivo) · base cero: nuevos y recuperados contra el control base cero de su estrato
+# =============================================================================
+df_brechas_grupo = pd.DataFrame()
+CLIENTES_BASE_CERO = pd.DataFrame()
+if ESTRATO_BASE_CERO:
+    _bp = tm.brechas_pares_por_tipo(df_panel, ["des_categoria", "periodo_str"])
+    _bp["periodo"] = pd.to_datetime(_bp["periodo_str"])
+    _bp["reportable"] = [REPORTABLE_MAP.get((p, c), False) for p, c in zip(_bp["periodo"], _bp["des_categoria"])]
+    _fb, _cb = [], []
+    for (t_, cat_), b0_ in B0.items():
+        f_, c_ = tm.brechas_base_cero_celda(t_, cat_, b0_)
+        _fb += f_
+        if len(c_):
+            _cb.append(c_)
+    _bb = pd.DataFrame(_fb)
+    if len(_bb):
+        _bb["reportable"] = _bb["cumple_n_min"].fillna(False).astype(bool)
+    CLIENTES_BASE_CERO = pd.concat(_cb, ignore_index=True) if _cb else pd.DataFrame()
+    df_brechas_grupo = pd.concat([_bp, _bb], ignore_index=True).sort_values(["periodo", "des_categoria", "ambito", "grupo"]).reset_index(drop=True)
+    print(f"Brechas por grupo: {len(df_brechas_grupo)} filas (pares + base cero).")
+    print("Aporte en pp sobre la base de acción (pares): integral = recurrentes + abandonadores:")
+    display(df_brechas_grupo[df_brechas_grupo["ambito"] == "pares"].pivot_table(index=["des_categoria", "grupo"], columns="periodo_str", values="brecha_pct").round(1))
+    if len(_bb):
+        print("Base cero — brecha (% del volumen actual de acción del tipo = fracción atribuible) y n de acción / control por celda:")
+        display(df_brechas_grupo[df_brechas_grupo["ambito"] == "base_cero"].pivot_table(index=["des_categoria", "grupo"], columns="periodo_str", values="brecha_pct").round(1))
+        _bal = _bb[_bb["balance_ok"] == False]
+        if len(_bal):
+            print(f"[AVISO] {len(_bal)} celdas base cero con historia previa desbalanceada (|SMD| > {tm.SMD_MAX}): su brecha no es de fiar.")
+
+# =============================================================================
 # N3. TONELADAS ATRIBUIBLES IC80 + BASE COMPLETA (acción matcheado / sin pareja / nuevo / control espejo)
 # =============================================================================
 MES_BASE_OFFSET = pd.DateOffset(months=12)
@@ -610,6 +655,24 @@ accion["ton_atrib_80"] = _atr["ton_atrib"]
 accion["flg_sin_banda_ic"] = _atr["flg_sin_banda_ic"]
 accion["valor_atribuible"] = _atr["valor_atribuible"]
 # [atribucion:fin accion]
+accion["tipo_cliente"] = np.where(accion["flg_estado_yoy"] == "antiguo", np.where(accion["toneladas_actual"] > 0, "recurrente", "abandonador"), "nuevo_o_recuperado")
+if ESTRATO_BASE_CERO:
+    # Nuevos/recuperados: su atribuible deja de ser el 100%. Mismo criterio de los antiguos: su crecimiento (infinito frente a base 0) se acota a la banda IC80 de la
+    # brecha de SU estrato (tipo x celda), con piso en 0; sin banda (n insuficiente o sin control) NaN, no se imputa. Ver tipos_mensual.py.
+    _tb = pd.concat([b0_[(b0_["rol"] == "AC") & (b0_["actual_kg"] > 0)].assign(
+        periodo=t_, des_categoria=c_, cod_cliente=lambda d: d.index, grupo=lambda d: np.where(d["nuevo"], "nuevos", "recuperados"))[["periodo", "des_categoria", "cod_cliente", "grupo"]]
+        for (t_, c_), b0_ in B0.items()], ignore_index=True) if B0 else pd.DataFrame(columns=["periodo", "des_categoria", "cod_cliente", "grupo"])
+    _bd = tm.banda_atribuible(_fb) if len(_fb) else pd.DataFrame(columns=["periodo", "des_categoria", "grupo", "ic_pct_inf_80", "ic_pct_sup_80"])
+    _bd = _bd.rename(columns={"ic_pct_inf_80": "_lo", "ic_pct_sup_80": "_hi"})
+    accion = (accion.merge(_tb, on=["periodo", "des_categoria", "cod_cliente"], how="left")
+                    .merge(_bd, on=["periodo", "des_categoria", "grupo"], how="left"))
+    _m = (accion["flg_estado_yoy"] == "nuevo").to_numpy()
+    _crec, _ton, _sb = tm.atribuir_base_cero(accion.loc[_m, "toneladas_actual"], accion.loc[_m, "_lo"], accion.loc[_m, "_hi"])
+    accion.loc[_m, "ic_pct_inf_80"], accion.loc[_m, "ic_pct_sup_80"] = accion.loc[_m, "_lo"].to_numpy(), accion.loc[_m, "_hi"].to_numpy()
+    accion.loc[_m, "crec_atrib_80_pct"], accion.loc[_m, "ton_atrib_80"], accion.loc[_m, "valor_atribuible"] = _crec, _ton, _ton
+    accion.loc[_m, "flg_sin_banda_ic"] = _sb
+    accion.loc[_m, "tipo_cliente"] = np.where(accion.loc[_m, "grupo"] == "nuevos", "nuevo", "recuperado")
+    accion = accion.drop(columns=["grupo", "_lo", "_hi"])
 sin_banda = accion["ic_pct_inf_80"].isna() | accion["ic_pct_sup_80"].isna()
 es_ant = accion["flg_estado_yoy"] == "antiguo"
 es_nue = ~es_ant
@@ -662,6 +725,7 @@ control["rol"] = "control_espejo"
 control["toneladas_variacion"] = control["toneladas_actual"] - control["toneladas_ant"]
 control["yoy_pct_raw"] = np.where(control["toneladas_ant"] > 0, 100 * control["toneladas_variacion"] / control["toneladas_ant"], np.nan)
 control["flg_estado_yoy"] = estado_yoy(REGLA_NUEVO, control["toneladas_ant"])       # [atribucion: control]
+control["tipo_cliente"] = np.where(control["toneladas_actual"] > 0, "recurrente", "abandonador")
 control["flg_tendencia"] = np.select([control["toneladas_variacion"] > 0, control["toneladas_variacion"] < 0], ["crece", "cae"], default="estable")
 control["reportable"] = [REPORTABLE_MAP.get((p, c), False) for p, c in zip(control["periodo"], control["des_categoria"])]
 
@@ -670,7 +734,7 @@ COLS_BASE_COMPLETA = [
     "cod_cliente", "des_categoria", "des_oficina", "nom_compania", "des_segmento_transaccional", "rol", "motivo_sin_pareja",
     "periodo", "toneladas_ant", "toneladas_actual", "toneladas_variacion", "yoy_pct_raw", "ic_pct_inf_80", "ic_pct_sup_80",
     "crec_atrib_80_pct", "ton_atrib_80", "valor_atribuible", "flg_estado_yoy", "flg_bajo_esperado", "flg_sobre_esperado",
-    "flg_tendencia", "flg_sin_banda_ic", "reportable", "par_id"]
+    "flg_tendencia", "flg_sin_banda_ic", "reportable", "par_id", "tipo_cliente"]
 for _d in (accion, control):
     for c_ in COLS_BASE_COMPLETA:
         if c_ not in _d.columns:

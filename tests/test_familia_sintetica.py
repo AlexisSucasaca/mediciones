@@ -85,3 +85,35 @@ def test_calcular_solo_el_mes_nuevo_pasa_el_qa_y_da_lo_mismo(tmp_path):
     b = solo.ton.sort_values(k).reset_index(drop=True)
     pd.testing.assert_frame_equal(a[b.columns], b, check_dtype=False)              # mismo resultado para ese mes
     assert solo.segundos < completo.segundos
+
+
+@pytest.mark.lento
+def test_estrato_base_cero_punta_a_punta(tmp_path):
+    """Con ESTRATO_BASE_CERO el motor entrega las brechas por tipo (pares aditivos al integral + base cero) y el atribuible de los nuevos deja de ser el 100%;
+    apagado, el atribuible de los nuevos sigue siendo todo su volumen (los números publicados no cambian)."""
+    import numpy as np
+    src = SINTETICO.read_text(encoding='utf-8').replace(
+        'df_uni = df_uni.sort_index()\n',
+        'df_uni = df_uni.sort_index()\ndf_uni["fec_creacion"] = pd.to_datetime(np.where(rng.random(N) < 0.3, "2025-11-15", "2020-01-01"))\n', 1)
+    script = tmp_path / 'sintetico_fec.py'
+    script.write_text(src, encoding='utf-8')
+    r = ejecutar_familia('mensual', script, 'sintetico', MES, tmp_path / 'on', FAMILIAS, devolver_namespace=True, parametros={'ESTRATO_BASE_CERO': True})
+    g = r.grupo
+    assert g is not None and set(g['ambito']) == {'pares', 'base_cero'}
+    assert set(g[g['ambito'] == 'base_cero']['grupo']) == {'nuevos', 'recuperados'}
+    p = g[g['ambito'] == 'pares'].pivot_table(index=['periodo_str', 'des_categoria'], columns='grupo', values='brecha_pct')
+    assert ((p['integral'] - p['recurrentes'] - p['abandonadores']).abs() < 0.05).all()       # los grupos suman el integral (salvo redondeo)
+    nu = r.ton[r.ton['flg_estado_yoy'] == 'nuevo']
+    v = nu['valor_atribuible']
+    assert len(nu) and (v.isna() | ((v >= 0) & (v <= nu['toneladas_actual'] + 1e-9))).all()
+    assert v.sum() < nu['toneladas_actual'].sum()                                              # ya no se atribuye el 100%
+    assert set(r.namespace['df_base_completa']['tipo_cliente'].dropna()) >= {'recurrente', 'abandonador', 'nuevo', 'recuperado'}
+    # apagado: nada cambia
+    off = ejecutar_familia('mensual', script, 'sintetico', MES, tmp_path / 'off', FAMILIAS)
+    assert off.grupo is None
+    ton_off = nz.preparar_base_ton(off.ton, 'cpb', dt.date(2026, 9, 1), 't')
+    nuevo = ton_off[ton_off['flg_estado_yoy'] == 'nuevo']
+    assert ((nuevo['valor_atribuible'] - nuevo['toneladas_actual']).abs() < 1e-9).all()
+    # la normalización con regla 'programa' respeta lo que calculó el motor (no pisa el atribuible de los nuevos)
+    ton_on = nz.preparar_base_ton(r.ton, 'cpb', dt.date(2026, 9, 1), 't', regla_estado='programa')
+    assert abs(ton_on['valor_atribuible'].sum() - r.ton['valor_atribuible'].sum()) < 1e-6

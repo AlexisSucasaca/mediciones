@@ -382,6 +382,11 @@ df_uni["des_segmento_transaccional"] = _attrs["des_segmento_transaccional"]
 # no garantiza el orden de salida entre corridas. Con el universo ordenado por cliente, los mismos datos dan los mismos pares.
 df_uni = df_uni.sort_index()
 
+# Fecha de creación (separa 'nuevo' de 'recuperado' en el estrato base cero; solo si el programa activa ESTRATO_BASE_CERO)
+if globals().get("ESTRATO_BASE_CERO", False):
+    from mediciones import tipos_mensual as _tm
+    df_uni["fec_creacion"] = _tm.cargar_fec_creacion(ejecutar_grilla, df_uni.index)
+
 # FLAG: Perfecto por cliente × mes (jul-25 .. sep-26); sin fila en la tabla => False
 FLAG = (df_flag.assign(_p=df_flag["es_perfecto"].astype(int))
         .pivot_table(index="cod_cliente_dex", columns="periodo", values="_p", aggfunc="max")

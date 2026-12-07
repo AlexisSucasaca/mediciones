@@ -350,6 +350,8 @@ def vista_previa(corrida, desde=None, hasta=None, raiz='.', carpeta='exportes', 
             tablas[k] = vigente_local(comb) if len(comb) else comb
         bases = armar_bases(p, tablas['ton'], tablas['bre'], tablas['esp'], modo='vigente', prog=registro.get(p) if registro else None)
         bases = _agregar_penalizacion(bases, r.get('cargar_pen'))        # la penalización de ESTE cierre (tabla completa de Inka hasta el cierre)
+        if r.get('grupo') is not None and len(r['grupo']):               # CPB/CPM con estrato_base_cero: brechas por tipo de cliente de ESTA corrida (aún no es una tabla publicada)
+            bases['Brechas_por_grupo'] = r['grupo']
         ruta = _a_excel(bases, Path(raiz) / carpeta / f'vista_previa_{mes:%Y%m}' / f'{p}_vista_previa_{rango_txt}.xlsx')
         t = bases['Toneladas']
         nuevo_mes = t[pd.to_datetime(t['periodo_reporte']) == mes] if len(t) else t

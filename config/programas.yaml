@@ -11,6 +11,7 @@ familias:
     salida_ton: base_calculo_toneladas
     salida_brecha: base_calculo_brecha
     salida_esp: base_calculo_espejos
+    salida_grupo: df_brechas_grupo         # brechas por tipo de cliente (solo con estrato_base_cero)
   champion:                      # una cosecha ancla con altas acumulativas, por mes de exposición, ANCOVA (Champion Minimayorista): portada literal de su notebook
     scripts: [salida, ../cosechas/exportar]
     variable_mes: MES_CIERRE_OVERRIDE
@@ -33,6 +34,7 @@ programas:
     motor: familia               # se ejecuta en proceso con la metodología de la familia
     script: cpb
     negocios_ub: [CP1]
+    estrato_base_cero: true      # tipos de cliente (pedido de Clau): nuevos/recuperados contra control base cero con IC80. NO fusionar a main sin validar el dry_run (cambia el atribuible de los nuevos)
     metodo_ub: notebook          # UB base por tonelada, como el notebook de CPB/CPM (ver ub.py). Surtido y Champion usan el mismo método
     pares: {tipo: mensual, ruta: "{programa}_pares_fijos.csv"}       # estado local de pares; BigQuery (base_espejos) es la fuente de verdad
   cpm:
@@ -40,6 +42,7 @@ programas:
     motor: familia
     script: cpm
     negocios_ub: [CP1]
+    estrato_base_cero: true
     metodo_ub: notebook
     pares: {tipo: mensual, ruta: "{programa}_pares_fijos.csv"}
 

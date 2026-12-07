@@ -127,7 +127,10 @@ def _atribucion(r, ton, regla_estado):
             r('Atribución', 'Estado normal sin compra actual: atribuible = 0', OK if _frac(val[m].abs() < TOL) == 1.0 else MAL, f'{int(m.sum()):,} filas')
     elif est and est <= ESTADOS_ESTANDAR:
         m = est_s == 'nuevo'
-        if m.any():
+        if m.any() and regla_estado == 'programa':        # estrato_base_cero: el nuevo recibe la parte de su volumen que respalda la brecha de su estrato (banda IC80), 0 <= atribuible <= volumen
+            ok = val[m].isna() | ((val[m] >= -TOL) & (val[m] <= act[m] + TOL))
+            r('Atribución', 'Estado nuevo (estrato base cero): 0 <= atribuible <= su volumen (NaN = estrato sin banda)', OK if _frac(ok) == 1.0 else MAL, f'{int(m.sum()):,} filas, {int(val[m].isna().sum()):,} sin banda')
+        elif m.any():
             r('Atribución', 'Estado nuevo: atribuible = todo su volumen', OK if _frac((val[m] - act[m]).abs() < TOL) == 1.0 else MAL, f'{int(m.sum()):,} filas')
     else:
         r('Atribución', 'Reglas por estado', INFO, f'estados {sorted(est)} sin regla de validación propia (método propio del programa; regla de normalización: {regla_estado})')
@@ -211,6 +214,8 @@ def validar_corrida(raiz, corrida=None, programas=None, referencias=None, config
         r = _Registro(p)
         try:
             regla = familias[registro[p].familia].get('estado_yoy', 'estandar') if p in registro and registro[p].familia in familias else 'estandar'
+            if p in registro and getattr(registro[p], 'estrato_base_cero', False):
+                regla = 'programa'                     # mismo criterio que el runner: el atribuible de los nuevos lo calcula el motor (estrato base cero)
             ton_raw, bre_raw = pd.read_parquet(carpeta / f'{p}_ton.parquet'), pd.read_parquet(carpeta / f'{p}_brecha.parquet')
             esp_raw = pd.read_parquet(carpeta / f'{p}_espejos.parquet') if (carpeta / f'{p}_espejos.parquet').exists() else None
             rep = mes.date()

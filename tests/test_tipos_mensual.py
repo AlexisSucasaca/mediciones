@@ -1,0 +1,104 @@
+"""Tipos de cliente de la familia mensual (CPB/CPM): pares recurrentes/abandonadores y estrato base cero (nuevos/recuperados)."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from mediciones import tipos_mensual as tm
+
+T = pd.Timestamp('2026-10-01')
+
+
+def _panel(n=200, seed=0, p_ab_a=0.05, p_ab_c=0.15):
+    rng = np.random.default_rng(seed)
+    pre_a, pre_c = rng.gamma(4, 50, n), rng.gamma(4, 50, n)
+    post_a = pre_a * rng.normal(1.1, 0.2, n).clip(0.2)
+    post_c = pre_c * rng.normal(1.0, 0.2, n).clip(0.2)
+    post_a[rng.random(n) < p_ab_a] = 0.0
+    post_c[rng.random(n) < p_ab_c] = 0.0
+    return pd.DataFrame({'periodo': T, 'periodo_str': '2026-10', 'des_categoria': 'Aceites', 'cod_accion': np.arange(n).astype(str),
+                         'pre_accion': pre_a, 'post_accion': post_a, 'pre_control': pre_c, 'post_control': post_c,
+                         'did_kg': (post_a - pre_a) - (post_c - pre_c)})
+
+
+def test_pares_recurrentes_mas_abandonadores_es_el_integral():
+    p = tm.agregar_tipos_pares(_panel())
+    assert set(p['tipo_accion']) <= {'recurrente', 'abandonador'} and set(p['tipo_control']) <= {'recurrente', 'abandonador'}
+    suma = p['did_recurrentes'] + p['did_abandonadores']
+    assert np.allclose(suma, p['did_kg'])                       # descomposición aditiva exacta, par por par
+
+
+def test_pares_brechas_por_tipo_suman_el_integral_y_el_signo_del_abandono():
+    res = tm.brechas_pares_por_tipo(_panel(), ['des_categoria', 'periodo_str'])
+    assert set(res['grupo']) == {'integral', 'recurrentes', 'abandonadores'}
+    f = res.set_index('grupo')
+    assert f.loc['integral', 'brecha_pct'] == pytest.approx(f.loc['recurrentes', 'brecha_pct'] + f.loc['abandonadores', 'brecha_pct'], abs=0.02)
+    assert f.loc['abandonadores', 'brecha_pct'] > 0             # el control abandona más (15% vs 5%): la acción "pierde menos"
+    assert (res['ambito'] == 'pares').all()
+
+
+def _base0(n_ac=150, n_ct=900, efecto_nuevo=20.0, efecto_rec=0.0, seed=1):
+    """Pool base cero sintético: dos tipos, tres oficinas; el piloto suma `efecto_*` kg a la compra media de acción."""
+    rng = np.random.default_rng(seed)
+    filas = []
+    for rol, n in (('AC', n_ac), ('CT', n_ct)):
+        for tipo, ef in (('nuevo', efecto_nuevo), ('recuperado', efecto_rec)):
+            m = n if tipo == 'recuperado' else n // 2
+            of = rng.choice(['LIMA', 'NORTE', 'SUR'], m)
+            n_meses = rng.integers(0, 6, m) if tipo == 'recuperado' else np.zeros(m, int)
+            base = 30 + 10 * (of == 'LIMA') + 5 * n_meses
+            compra = rng.random(m) < 0.6
+            y = np.where(compra, rng.gamma(3, base / 3) + (ef if rol == 'AC' else 0.0), 0.0)
+            filas.append(pd.DataFrame({'rol': rol, 'nuevo': tipo == 'nuevo', 'des_oficina': of, 'nom_compania': 'DEX1',
+                                       'des_segmento_transaccional': 'S1', 'actual_kg': y, 'n_meses': n_meses,
+                                       'peso_12m': n_meses * 20.0}))
+    return pd.concat(filas, ignore_index=True)
+
+
+def test_estrato_recupera_el_efecto_y_cubre_el_cero_sin_efecto():
+    filas, cli = tm.brechas_base_cero_celda(T, 'Aceites', _base0(n_ac=800, n_ct=4000, efecto_nuevo=20.0, efecto_rec=0.0), n_boot=400)
+    f = {r['grupo']: r for r in filas}
+    n = f['nuevos']
+    assert n['cumple_n_min'] and n['brecha_kg_total'] / n['n_accion_asignados'] == pytest.approx(20.0 * 0.6, abs=4)   # +20 kg a quien compra (60%) = ~12 kg/cliente
+    assert n['ic_kg_inf_80'] > 0 and n['significativo_80']
+    r = f['recuperados']
+    assert r['ic_kg_inf_95'] < 0 < r['ic_kg_sup_95']            # sin efecto: el IC95 cubre el cero
+    assert set(cli['grupo']) == {'nuevos', 'recuperados'} and cli['did_kg'].notna().all()
+
+
+def test_estrato_sin_control_no_inventa_brecha():
+    b = _base0()
+    b = b[~((b['rol'] == 'CT') & b['nuevo'])]                  # sin ningún control 'nuevo'
+    filas, cli = tm.brechas_base_cero_celda(T, 'Aceites', b, n_boot=200)
+    n = {r['grupo']: r for r in filas}['nuevos']
+    assert not n['cumple_n_min'] and np.isnan(n['ic_pct_inf_80'])
+    assert cli[cli['grupo'] == 'nuevos']['did_kg'].isna().all()
+
+
+def test_estrato_cascada_baja_de_nivel_si_el_estrato_fino_no_tiene_control():
+    b = _base0(n_ac=60, n_ct=600)
+    extra = b[(b['rol'] == 'AC') & ~b['nuevo']].iloc[:1].copy()
+    extra['des_oficina'] = 'ORIENTE'                           # oficina sin control: debe caer a un nivel más grueso
+    extra['actual_kg'] = 50.0
+    filas, cli = tm.brechas_base_cero_celda(T, 'Aceites', pd.concat([b, extra], ignore_index=True), n_boot=200)
+    c = cli[cli['grupo'] == 'recuperados']
+    assert c['did_kg'].notna().all() and c['nivel_estrato'].min() < c['nivel_estrato'].max()
+
+
+def test_estrato_determinista():
+    a, _ = tm.brechas_base_cero_celda(T, 'Aceites', _base0(), n_boot=200)
+    b, _ = tm.brechas_base_cero_celda(T, 'Aceites', _base0(), n_boot=200)
+    assert [r.get('ic_kg_inf_80') for r in a] == [r.get('ic_kg_inf_80') for r in b]
+
+
+def test_atribuir_base_cero_techo_de_la_banda_con_piso_en_cero():
+    act = [100.0, 100.0, 100.0, 100.0]
+    crec, ton, sin = tm.atribuir_base_cero(act, [10.0, -30.0, np.nan, 20.0], [40.0, -5.0, np.nan, 150.0])
+    assert crec[0] == 40.0 and ton[0] == 40.0                  # techo de la banda
+    assert crec[1] == 0.0 and ton[1] == 0.0                    # banda negativa: piso en cero
+    assert np.isnan(crec[2]) and sin[2]                        # sin banda: no se imputa
+    assert crec[3] == 100.0                                    # nunca más que su propio volumen
+
+
+def test_marcar_nuevo_misma_regla_que_atribucion():
+    f = pd.Series(['2025-12-01', '2025-09-01', None])
+    assert list(tm.marcar_nuevo(f, '2025-10-01')) == [True, False, False]       # fecha desconocida = recuperado

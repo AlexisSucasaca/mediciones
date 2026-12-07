@@ -85,13 +85,15 @@ def _say(verbose, *a):
         print(*a)
 
 
-def _guardar_crudas(raiz, corrida_id, p, ton, bre, esp=None):
+def _guardar_crudas(raiz, corrida_id, p, ton, bre, esp=None, grupo=None):
     d = Path(raiz) / 'runs' / corrida_id
     d.mkdir(parents=True, exist_ok=True)
     ton.to_parquet(d / f'{p}_ton.parquet', index=False)
     bre.to_parquet(d / f'{p}_brecha.parquet', index=False)
     if esp is not None:
         esp.to_parquet(d / f'{p}_espejos.parquet', index=False)
+    if grupo is not None:
+        grupo.to_parquet(d / f'{p}_grupos.parquet', index=False)
 
 
 def ubicar_fallo(exc):
@@ -134,6 +136,12 @@ def _cargar_crudas(raiz, p, mes):
     bre = pd.read_parquet(str(cand[-1]).replace('_ton.parquet', '_brecha.parquet'))
     f_esp = Path(str(cand[-1]).replace('_ton.parquet', '_espejos.parquet'))
     return ton, bre, (pd.read_parquet(f_esp) if f_esp.exists() else None)
+
+
+def _cargar_grupo(raiz, p, mes):
+    """Brechas por tipo de cliente de la última corrida guardada del mes (None si no hay)."""
+    cand = sorted((Path(raiz) / 'runs').glob(f'{mes:%Y%m}_*/{p}_grupos.parquet'))
+    return pd.read_parquet(cand[-1]) if cand else None
 
 
 def diagnostico_deriva(pub, deriva, tabla, config_hash_actual):
@@ -261,6 +269,8 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
                     if prog.script == 'champion':
                         # entrada de cada cliente según lo ya publicado: las altas que solo vienen en la lista de clientes no cambian de entrada entre cierres
                         params['ENTRADAS_PUBLICADAS'] = frontera.entradas_publicadas(_publicado(T_TON, p))
+                    if prog.estrato_base_cero:
+                        params['ESTRATO_BASE_CERO'] = True          # CPB/CPM: estrato base cero (ver tipos_mensual.py)
                     if prog.familia == 'mensual' and not validar_cerrados:
                         # CPB/CPM: cada mes se mide por separado -> se calcula solo lo posterior a lo ya publicado
                         _F0 = frontera.calcular_frontera(_publicado(T_TON, p), periodo_reporte, prog.provisional_desde, reabrir_desde,
@@ -275,12 +285,14 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
                                          insumos=insumos, contenidos=contenidos, parametros=params)
                     ton_raw, bre_raw, esp_raw, seg = r.ton, r.bre, r.esp, r.segundos
                     trazabilidad.completar_con_insumos(res[p]['manifiesto'], r.insumos)
-                    _guardar_crudas(raiz, co.corrida_id, p, ton_raw, bre_raw, esp_raw)
+                    _guardar_crudas(raiz, co.corrida_id, p, ton_raw, bre_raw, esp_raw, r.grupo)
+                    res[p]['grupo'] = r.grupo
                     if r.insumos:
                         origen = pd.Series([e['origen'] for e in r.insumos]).value_counts().to_dict()
                         _say(verbose, f"[{p}] insumos: {len(r.insumos)} consultas {origen}; hash {res[p]['manifiesto']['hash_insumos']}")
                 else:
                     ton_raw, bre_raw, esp_raw = _cargar_crudas(raiz, p, mes)
+                    res[p]['grupo'] = _cargar_grupo(raiz, p, mes)
             else:
                 raise ValueError(f"{p}: motor '{prog.motor}' no soportado (solo 'familia'; los motores-notebook se retiraron)")
             res[p].update(ton_raw=ton_raw, bre_raw=bre_raw, esp_raw=esp_raw, segundos=seg)
@@ -305,7 +317,7 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
             continue
         ch = res[p]['config_hash']
         ton = normalizacion.preparar_base_ton(res[p]['ton_raw'], p, periodo_reporte, co.corrida_id, config_hash=ch,
-                                              regla_estado=familias[registro[p].familia].get('estado_yoy', 'estandar'))
+                                              regla_estado=('programa' if registro[p].estrato_base_cero else familias[registro[p].familia].get('estado_yoy', 'estandar')))
         bre = normalizacion.preparar_base_brechas(res[p]['bre_raw'], p, periodo_reporte, co.corrida_id, config_hash=ch)
         esp = (normalizacion.preparar_base_espejos(res[p]['esp_raw'], p, periodo_reporte, co.corrida_id, config_hash=ch)
                if res[p].get('esp_raw') is not None else None)

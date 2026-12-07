@@ -25,6 +25,7 @@ class Programa:
     provisional_cosechas: Optional[list] = None  # cosechas (fecha de cosecha definitiva) a las que se limita lo provisional; None = todo el programa
     provisional_hasta: Optional[str] = None      # último cierre en que se republica lo provisional (después queda fijo); None = sin tope
     calendario_cosechas: Optional[list] = None   # grupos de cosecha (surtido): ver mediciones/calendario.py
+    estrato_base_cero: bool = False             # CPB/CPM: nuevos/recuperados con control base cero (brecha e IC80 propios) y brechas por tipo de cliente; apagado = nuevos al 100%
     nota: str = ''
 
 

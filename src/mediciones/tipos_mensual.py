@@ -1,0 +1,305 @@
+"""
+Tipos de cliente y brechas por grupo para la familia MENSUAL (CPB y CPM). Pedido de Clau (dic-2026).
+
+Tipos, por cliente x categoría x mes medido (pre = mismo mes del año anterior, post = mes medido):
+  recurrente    pre > 0 y post > 0
+  abandonador   pre > 0 y post = 0
+  recuperado    pre = 0, post > 0 y el cliente YA existía ese mes del año anterior
+  nuevo         pre = 0, post > 0 y el cliente se creó DESPUÉS de ese mes (fec_creacion > periodo_ant; misma regla de atribucion.py)
+
+DOS bloques de medición, porque el contrafactual es distinto:
+
+  1) PARES (recurrentes y abandonadores). Son los pares del matching húngaro (todos tienen pre > 0 en los dos lados), cada lado clasificado por su PROPIA
+     compra (opción A). El DiD del par se descompone de forma aditiva:  did_kg = sum_g [ (post_a-pre_a)·1(tipo_a=g) - (post_c-pre_c)·1(tipo_c=g) ],
+     así que recurrentes + abandonadores = la brecha integral de los pares, EXACTO. La brecha de un grupo se reporta como aporte en puntos sobre la base
+     total de acción (suma al integral) y, aparte, sobre la base propia del grupo. La de recurrentes es condicionada (el tipo depende de lo que se compró).
+
+  2) ESTRATO BASE CERO (nuevos y recuperados). No hay pre: no hay DiD ni pares. El contrafactual de cada cliente de acción es el volumen medio del CONTROL
+     con base cero de su mismo estrato (tipo, oficina, compañía/DEX, segmento, banda de historial en la ventana de 12 meses), con cascada si el estrato no
+     tiene control suficiente. brecha = suma(post_acción - media_post_control_del_estrato) en kg. IC por bootstrap bayesiano (pesos Exp(1)) de AMBOS lados.
+     Sin tendencias paralelas posibles: se reporta el balance (SMD) de la historia previa. Población = la del pool de la celda (activos: historia en la ventana
+     o compra actual), la misma de los nuevos de siempre; los activos sin historia que no compran ahora no están, así que la brecha del estrato SIN historia
+     mide el tamaño de la compra, no la incidencia (conservador).
+     Fracción atribuible f = brecha / volumen actual de acción del tipo; su banda IC80 acota el atribuible de cada cliente igual que en los antiguos
+     (un cliente base cero tiene crecimiento infinito, así que recibe el techo de la banda), con piso en cero.
+"""
+from __future__ import annotations
+
+import zlib
+import warnings
+
+import numpy as np
+import pandas as pd
+from scipy import sparse
+
+from .metodologia.inferencia import N_MIN_PARES, bootstrap_por_cliente
+from .parametros import N_BOOT, NIVELES_IC, SEED_BOOT
+
+GRUPOS_PARES = ('recurrentes', 'abandonadores')
+TIPOS_BASE_CERO = ('nuevo', 'recuperado')
+CLAVES_ESTRATO = ['des_oficina', 'nom_compania', 'des_segmento_transaccional', 'banda_hist']   # de más a menos fina; tipo_b nunca se suelta
+MIN_CT_ESTRATO = 5            # control mínimo para fiarse de la media de un estrato; si no, se sube un nivel
+CAP_PCTL = 99.5               # misma winsorización por celda del panel de pares
+SMD_MAX = 0.25                # |diferencia estandarizada| de la historia previa por debajo de la cual el estrato se considera balanceado
+
+
+# ───────────────────────────── 1) pares: recurrentes / abandonadores ─────────────────────────────
+def agregar_tipos_pares(panel):
+    """Agrega al panel de pares tipo_accion/tipo_control y, por grupo g: did_<g> (aporte al DiD, kg) y pre_accion_<g> (base propia de acción)."""
+    p = panel.copy()
+
+    def _tipo(pre, post):
+        return np.select([(pre > 0) & (post > 0), (pre > 0) & (post <= 0)], ['recurrente', 'abandonador'], default='otro')
+
+    p['tipo_accion'] = _tipo(p['pre_accion'].to_numpy(), p['post_accion'].to_numpy())
+    p['tipo_control'] = _tipo(p['pre_control'].to_numpy(), p['post_control'].to_numpy())
+    d_a, d_c = p['post_accion'] - p['pre_accion'], p['post_control'] - p['pre_control']
+    for g, t in zip(GRUPOS_PARES, ('recurrente', 'abandonador')):
+        en_a, en_c = p['tipo_accion'] == t, p['tipo_control'] == t
+        p[f'did_{g}'] = np.where(en_a, d_a, 0.0) - np.where(en_c, d_c, 0.0)
+        p[f'pre_accion_{g}'] = np.where(en_a, p['pre_accion'], 0.0)
+    return p
+
+
+def _boot(panel, group_cols, did, pre):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        return bootstrap_por_cliente(panel.assign(did_kg=did, pre_accion=pre), group_cols)
+
+
+def brechas_pares_por_tipo(panel, group_cols):
+    """
+    Brecha por grupo sobre los pares con el MISMO bootstrap por cliente de la brecha integral. Devuelve una fila por celda x grupo ('integral' | 'recurrentes' |
+    'abandonadores'): brecha_pct = aporte en pp sobre la base TOTAL de acción (los grupos suman el integral); brecha_pct_propia = sobre la base de acción del grupo.
+    """
+    p = agregar_tipos_pares(panel)
+    group_cols = list(group_cols)
+    out = []
+    integral = _boot(p, group_cols, p['did_kg'], p['pre_accion'])
+    out.append(integral.assign(grupo='integral', n_accion_grupo=integral['n_pares'], n_control_grupo=integral['n_pares'], brecha_pct_propia=integral['brecha_pct']))
+    for g in GRUPOS_PARES:
+        b = _boot(p, group_cols, p[f'did_{g}'], p['pre_accion'])
+        if len(b) == 0:
+            continue
+        propia = _boot(p, group_cols, p[f'did_{g}'], p[f'pre_accion_{g}'])
+        b = b.merge(propia[group_cols + ['brecha_pct']].rename(columns={'brecha_pct': 'brecha_pct_propia'}), on=group_cols, how='left')
+        t = 'recurrente' if g == 'recurrentes' else 'abandonador'
+        n = (p.assign(_a=p['tipo_accion'] == t, _c=p['tipo_control'] == t).groupby(group_cols)[['_a', '_c']].sum()
+             .rename(columns={'_a': 'n_accion_grupo', '_c': 'n_control_grupo'}).reset_index())
+        out.append(b.merge(n, on=group_cols, how='left').assign(grupo=g))
+    res = pd.concat(out, ignore_index=True)
+    res['ambito'] = 'pares'
+    return res[['ambito', 'grupo'] + [c for c in res.columns if c not in ('ambito', 'grupo')]]
+
+
+# ───────────────────────────── 2) estrato base cero: nuevos / recuperados ─────────────────────────────
+def marcar_nuevo(fec_creacion, periodo_ant):
+    """True si el cliente se creó después del mes comparado (misma regla que atribucion.estado_yoy 'cliente_creado'); fecha desconocida = recuperado."""
+    f = pd.to_datetime(pd.Series(fec_creacion), errors='coerce')
+    return (f.notna() & (f > pd.Timestamp(periodo_ant))).to_numpy()
+
+
+def banda_historial(n_meses):
+    n = np.asarray(n_meses)
+    return np.select([n <= 0, n <= 2], ['0', '1-2'], default='3+')
+
+
+def _asignar_estratos(ac, ct, claves):
+    """
+    Para cada cliente de acción, el estrato más fino (cascada: se sueltan las claves del final) con >= MIN_CT_ESTRATO controles del MISMO tipo_b.
+    Devuelve (nivel, id_estrato, tabla): nivel/id = -1 si no hay control. `tabla` (índice = id): nivel, claves, n_ct, media de post y de la historia del control.
+    """
+    n = len(ac)
+    nivel = np.full(n, -1, dtype=int)
+    sid = np.full(n, -1, dtype=int)
+    filas = []
+    for k in range(len(claves), -1, -1):
+        cols = ['tipo_b'] + list(claves[:k])
+        g = ct.groupby(cols, sort=False).agg(n_ct=('post', 'size'), y_ct=('post', 'mean'), x_ct=('x_hist', 'mean')).reset_index()
+        g = g[g['n_ct'] >= MIN_CT_ESTRATO]
+        if g.empty:
+            continue
+        g['_sid'] = np.arange(len(g))
+        m = ac[cols].merge(g, on=cols, how='left')                 # left conserva el orden de `ac`
+        hit = m['_sid'].notna().to_numpy() & (nivel < 0)
+        if not hit.any():
+            continue
+        sel = g[g['_sid'].isin(np.unique(m['_sid'].to_numpy()[hit]))].copy()
+        sel['nivel'] = k
+        base = len(filas)
+        final = {int(o): base + i for i, o in enumerate(sel['_sid'])}
+        filas.extend(sel.drop(columns='_sid').to_dict('records'))
+        sid[hit] = [final[int(v)] for v in m['_sid'].to_numpy()[hit]]
+        nivel[hit] = k
+    return nivel, sid, pd.DataFrame(filas)
+
+
+def _membresia_ct(ct, tabla, claves):
+    """Matriz esparsa n_ct x S: 1 si el control pertenece al estrato s (nivel + clave) de la tabla."""
+    ctk = ct[['tipo_b'] + list(claves)].copy()
+    ctk['_i'] = np.arange(len(ct))
+    rows, cols = [], []
+    for k, grp in tabla.groupby('nivel'):
+        cc = ['tipo_b'] + list(claves[:int(k)])
+        m = ctk[cc + ['_i']].merge(grp[cc].assign(_s=grp.index.to_numpy()), on=cc, how='inner')
+        rows.append(m['_i'].to_numpy()); cols.append(m['_s'].to_numpy())
+    r, c = (np.concatenate(rows), np.concatenate(cols)) if rows else (np.array([], int), np.array([], int))
+    return sparse.csr_matrix((np.ones(len(r)), (r, c)), shape=(len(ct), len(tabla)))
+
+
+def estimar_estrato(ac, ct, claves=CLAVES_ESTRATO, n_boot=N_BOOT, seed=None, niveles_ic=NIVELES_IC, chunk=200):
+    """
+    ac / ct: DataFrames con tipo_b, las claves de estrato, `post` (kg, ya winsorizado) y `x_hist` (log1p de la historia previa, para el balance).
+    Devuelve dict con la brecha del tipo y la tabla por cliente de acción (did_kg = post - media del control de su estrato; NaN si no hay control).
+    """
+    ac = ac.reset_index(drop=True)
+    ct = ct.reset_index(drop=True)
+    nivel, sid, tabla = _asignar_estratos(ac, ct, claves)
+    asig = sid >= 0
+    por_cliente = ac.assign(nivel_estrato=np.where(asig, nivel, np.nan))
+    por_cliente['did_kg'] = np.nan
+    res = {'n_accion': len(ac), 'n_control': len(ct), 'n_accion_asignados': int(asig.sum()), 'por_cliente': por_cliente}
+    if not asig.any():
+        return res
+    y_a, x_a, s_a = ac['post'].to_numpy(float)[asig], ac['x_hist'].to_numpy(float)[asig], sid[asig]
+    # usar solo los estratos efectivamente asignados
+    usados, s_loc = np.unique(s_a, return_inverse=True)
+    tabla = tabla.loc[usados].reset_index(drop=True)
+    S = len(tabla)
+    M_a = sparse.csr_matrix((np.ones(len(s_loc)), (np.arange(len(s_loc)), s_loc)), shape=(len(s_loc), S))
+    M_c = _membresia_ct(ct, tabla, claves)
+    y_c = ct['post'].to_numpy(float)
+    N_s = np.asarray(M_a.sum(axis=0)).ravel()
+    yc_obs = tabla['y_ct'].to_numpy(float)
+    did_obs = float(y_a.sum() - (N_s * yc_obs).sum())
+    vol_obs = float(y_a.sum())
+    por_cliente.loc[asig, 'did_kg'] = y_a - yc_obs[s_loc]
+    # balance de la historia previa: media de acción vs media del control re-ponderado a la composición de acción
+    x_syn = tabla['x_ct'].to_numpy(float)[s_loc]
+    sd = np.sqrt((np.var(x_a) + np.var(ct['x_hist'].to_numpy(float))) / 2) or np.nan
+    smd = float((x_a.mean() - x_syn.mean()) / sd) if sd and np.isfinite(sd) else np.nan
+
+    rng = np.random.default_rng([SEED_BOOT if seed is None else seed, 0])
+    d_b, v_b = [], []
+    for s0 in range(0, n_boot, chunk):
+        b = min(chunk, n_boot - s0)
+        Wa, Wc = rng.exponential(size=(b, len(y_a))), rng.exponential(size=(b, len(y_c)))
+        Na = np.asarray((M_a.T @ Wa.T).T)                                  # b x S : peso de acción por estrato
+        den = np.asarray((M_c.T @ Wc.T).T)                                 # b x S : peso de control por estrato
+        num = np.asarray((M_c.T @ (Wc * y_c).T).T)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            yc_b = np.where(den > 0, num / den, yc_obs)
+        vol = Wa @ y_a
+        d_b.append(vol - (Na * yc_b).sum(axis=1)); v_b.append(vol)
+    d_b, v_b = np.concatenate(d_b), np.concatenate(v_b)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        f_b = np.where(v_b > 0, 100 * d_b / v_b, np.nan)
+    f_obs = 100 * did_obs / vol_obs if vol_obs > 0 else np.nan
+    res.update({'brecha_kg_total': did_obs, 'volumen_accion_kg': vol_obs, 'brecha_pct': f_obs, 'smd_historia': smd,
+                'balance_ok': bool(np.isfinite(smd) and abs(smd) <= SMD_MAX),
+                'p_valor': float(2 * min((d_b <= 0).mean(), (d_b >= 0).mean())),
+                'nivel_medio': float(np.mean(nivel[asig])), 'pct_estrato_fino': float(100 * np.mean(nivel[asig] == len(claves)))})
+    for nv in niveles_ic:
+        a = 1 - nv / 100
+        q = [100 * a / 2, 100 * (1 - a / 2)]
+        lo, hi = np.percentile(d_b, q)
+        lo_p, hi_p = np.nanpercentile(f_b, q)
+        res.update({f'ic_kg_inf_{nv}': lo, f'ic_kg_sup_{nv}': hi, f'ic_pct_inf_{nv}': lo_p, f'ic_pct_sup_{nv}': hi_p,
+                    f'significativo_{nv}': bool(lo > 0 or hi < 0)})
+    return res
+
+
+def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
+    """
+    Estrato base cero de UNA celda (mes x categoría). `b0`: DataFrame del pool con rol (AC/CT), actual_kg, n_meses, peso_12m, nuevo (bool) y atributos.
+    Devuelve (filas, clientes): filas = una por tipo ('nuevos', 'recuperados') con la brecha en el esquema de df_brechas_grupo; clientes = acción con su did y estrato.
+    """
+    if b0 is None or len(b0) == 0:
+        return [], pd.DataFrame()
+    b = b0.copy()
+    for c in ('des_oficina', 'nom_compania', 'des_segmento_transaccional'):
+        b[c] = b[c].astype(object).where(b[c].notna(), 'SIN DATO')
+    b['tipo_b'] = np.where(b['nuevo'], 'nuevo', 'recuperado')
+    b['banda_hist'] = banda_historial(b['n_meses'])
+    b['x_hist'] = np.log1p(b['peso_12m'].to_numpy(float))
+    pos = b['actual_kg'].to_numpy(float)
+    pos = pos[pos > 0]
+    tope = float(np.quantile(pos, CAP_PCTL / 100)) if len(pos) else np.inf
+    b['post'] = np.minimum(b['actual_kg'].to_numpy(float), tope)
+    filas, clientes = [], []
+    for tb in TIPOS_BASE_CERO:
+        bb = b[b['tipo_b'] == tb]
+        ac, ct = bb[bb['rol'] == 'AC'], bb[bb['rol'] == 'CT']
+        grupo = 'nuevos' if tb == 'nuevo' else 'recuperados'
+        fila = {'ambito': 'base_cero', 'grupo': grupo, 'periodo': t, 'des_categoria': cat, 'periodo_str': t.strftime('%Y-%m'),
+                'n_accion_grupo': len(ac), 'n_control_grupo': len(ct), 'cumple_n_min': False, 'n_pares': 0}
+        for nv in NIVELES_IC:                               # columnas siempre presentes (NaN si no hay brecha que reportar)
+            fila.update({f'ic_kg_inf_{nv}': np.nan, f'ic_kg_sup_{nv}': np.nan, f'ic_pct_inf_{nv}': np.nan, f'ic_pct_sup_{nv}': np.nan,
+                         f'significativo_{nv}': np.nan})
+        fila.update({'brecha_kg_total': np.nan, 'brecha_pct': np.nan, 'p_valor': np.nan})
+        if len(ac) == 0:
+            filas.append(fila); continue
+        sem = zlib.crc32(repr((t.strftime('%Y-%m'), cat, tb)).encode())
+        r = estimar_estrato(ac, ct, n_boot=n_boot, seed=sem)
+        pc = r.pop('por_cliente')
+        cumple = r['n_accion_asignados'] >= n_min and 'brecha_kg_total' in r
+        fila.update({k: v for k, v in r.items()})
+        fila['cumple_n_min'] = bool(cumple)
+        fila['n_pares'] = r['n_accion_asignados']
+        if not cumple:                                    # sin n suficiente no se reporta la brecha ni su IC (igual que los pares con < N_MIN_PARES)
+            for k in [k for k in fila if k.startswith(('ic_', 'significativo_')) or k in ('brecha_kg_total', 'brecha_pct', 'p_valor')]:
+                fila[k] = np.nan
+        filas.append(fila)
+        clientes.append(pc.assign(periodo=t, des_categoria=cat, grupo=grupo, cumple_n_min=cumple))
+    return filas, (pd.concat(clientes, ignore_index=True) if clientes else pd.DataFrame())
+
+
+def banda_atribuible(filas_base_cero):
+    """Banda IC80 (en % del propio volumen) por celda x grupo, lista para unir a la acción: (periodo, des_categoria, grupo) -> f_inf, f_sup."""
+    d = pd.DataFrame(filas_base_cero)
+    if d.empty or 'ic_pct_inf_80' not in d.columns:
+        return pd.DataFrame(columns=['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80'])
+    return d[['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80']]
+
+
+def atribuir_base_cero(toneladas_actual, ic_inf, ic_sup):
+    """
+    Atribuible de un cliente base cero con la misma lógica de los antiguos: su crecimiento (infinito) se acota a la banda IC80 de su estrato, con piso en 0.
+    El % se expresa sobre su propio volumen actual: crecimiento atribuido = clip(100, f_inf, f_sup) -> el techo de la banda. Sin banda: NaN (no se imputa).
+    Devuelve (crec_pct, ton_atrib, sin_banda).
+    """
+    act = pd.Series(toneladas_actual, dtype=float).reset_index(drop=True)
+    lo, hi = pd.Series(ic_inf, dtype=float).reset_index(drop=True), pd.Series(ic_sup, dtype=float).reset_index(drop=True)
+    sin_banda = lo.isna() | hi.isna()
+    crec = pd.Series(np.clip(100.0, lo.fillna(0), hi.fillna(0)), index=act.index).clip(lower=0.0)
+    crec[sin_banda] = np.nan
+    return crec.to_numpy(), (act * crec / 100).to_numpy(), (sin_banda & (act > 0)).to_numpy()
+
+
+SQL_FEC_CREACION = "select cod_cliente_dex, fec_creacion from `acpe-prod-dlk-shrd-gld.delivery_modelo_dimensional.cr_cliente_dex`"
+
+
+def _clave_cliente(serie):
+    """Llave canónica del cliente: texto sin espacios ni ceros a la izquierda (el universo viene como número en CPM y como texto en CPB)."""
+    return pd.Series(serie).astype(str).str.strip().str.replace(r'\.0$', '', regex=True).str.lstrip('0').to_numpy()
+
+
+def cargar_fec_creacion(ejecutar, indice, sql=SQL_FEC_CREACION, minimo_cobertura=0.9):
+    """
+    Fecha de creación por cliente del universo (índice de `df_uni`). La tabla puede traer más de una fila por cliente: se queda con la FECHA MÍNIMA.
+    Si la consulta falla, todo cliente base cero cuenta como 'recuperado' (fecha desconocida = recuperado, regla de atribucion.py) y se avisa.
+    """
+    vacia = pd.Series(pd.NaT, index=indice, name='fec_creacion')
+    try:
+        d = ejecutar(sql)
+    except Exception as e:
+        print(f'[AVISO] fec_creacion no disponible ({type(e).__name__}: {str(e)[:120]}): los clientes base cero se tratan como recuperados.')
+        return vacia
+    d = d.assign(_k=_clave_cliente(d['cod_cliente_dex']), fec_creacion=pd.to_datetime(d['fec_creacion'], errors='coerce'))
+    fec = d.dropna(subset=['fec_creacion']).groupby('_k')['fec_creacion'].min()
+    out = pd.Series(fec.reindex(_clave_cliente(indice)).to_numpy(), index=indice, name='fec_creacion')
+    cob = float(out.notna().mean()) if len(out) else 0.0
+    print(f'fec_creacion: {out.notna().sum():,} de {len(out):,} clientes del universo ({100 * cob:.1f}%); duplicados en la tabla: {int(d.duplicated("_k").sum()):,}')
+    if cob < minimo_cobertura:
+        print(f'[AVISO] cobertura de fec_creacion < {100 * minimo_cobertura:.0f}%: revisar el formato del código de cliente (ceros a la izquierda).')
+    return out
