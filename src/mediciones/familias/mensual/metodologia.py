@@ -613,9 +613,14 @@ if ESTRATO_BASE_CERO:
     if len(_bb):
         _bb["reportable"] = _bb["apto_atribucion"].fillna(False).astype(bool)      # n suficiente Y historia previa balanceada
     CLIENTES_BASE_CERO = pd.concat(_cb, ignore_index=True) if _cb else pd.DataFrame()
-    df_brechas_grupo = pd.concat([_bp, _bb], ignore_index=True).sort_values(["periodo", "des_categoria", "ambito", "grupo"]).reset_index(drop=True)
+    df_brechas_grupo = pd.concat([_bp, _bb], ignore_index=True)
+    df_brechas_grupo = pd.concat([df_brechas_grupo, tm.integral_cuatro_grupos(df_brechas_grupo)], ignore_index=True).sort_values(["periodo", "des_categoria", "ambito", "grupo"]).reset_index(drop=True)
     print(f"Brechas por grupo: {len(df_brechas_grupo)} filas (pares + base cero).")
-    print("Aporte en pp sobre la base de acción (pares): integral = recurrentes + abandonadores:")
+    _i4 = df_brechas_grupo[df_brechas_grupo["ambito"] == "integral_4g"]
+    if len(_i4):
+        print("Integral de los 4 grupos (% sobre la base de acción en pares) y aporte en pp de cada grupo:")
+        display(_i4[["periodo_str", "des_categoria", "brecha_pct", "ic_pct_inf_80", "ic_pct_sup_80", "aporte_pp_recurrentes", "aporte_pp_abandonadores", "aporte_pp_nuevos", "aporte_pp_recuperados", "integral_completa", "reportable"]].round(1).reset_index(drop=True))
+    print("Aporte en pp sobre la base de acción (pares): integral de pares = recurrentes + abandonadores:")
     display(df_brechas_grupo[df_brechas_grupo["ambito"] == "pares"].pivot_table(index=["des_categoria", "grupo"], columns="periodo_str", values="brecha_pct").round(1))
     if len(_bb):
         print("Base cero — brecha (% del volumen actual de acción del tipo = fracción atribuible) y n de acción / control por celda:")

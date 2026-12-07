@@ -269,6 +269,57 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
     return filas, (pd.concat(clientes, ignore_index=True) if clientes else pd.DataFrame())
 
 
+def integral_cuatro_grupos(df_grupo):
+    """
+    Brecha integral del 100 % de los clientes (recurrentes + abandonadores + nuevos + recuperados) por celda (mes x categoría). Devuelve una fila por celda con ambito='integral_4g'.
+      · base = volumen del año anterior de la acción de los pares (misma base que la brecha de pares); nuevos/recuperados no tienen base, solo aportan al numerador.
+      · brecha_pct = aporte total en pp; aporte_pp_<grupo> = aporte de cada grupo (suman la integral).
+      · IC por nivel: se combinan las distancias del punto a cada extremo de los dos bloques con raíz de suma de cuadrados (pares y base cero son clientes disjuntos con
+        bootstraps independientes) → aproximación normal, NO un bootstrap conjunto.
+      · Solo entran los grupos base cero con n suficiente y balance OK (apto_atribucion); si falta alguno, integral_completa=False y ese grupo no suma (no se imputa).
+    """
+    if df_grupo is None or len(df_grupo) == 0:
+        return pd.DataFrame()
+    par = df_grupo[df_grupo['ambito'] == 'pares']
+    b0 = df_grupo[df_grupo['ambito'] == 'base_cero']
+    filas = []
+    for (t, cat), ip in par[par['grupo'] == 'integral'].groupby(['periodo', 'des_categoria']):
+        ip = ip.iloc[0]
+        base_t = float(ip['base_accion_kg']) * float(ip['n_pares']) / 1000.0               # t del año anterior de la acción en pares
+        if not base_t > 0:
+            continue
+        aportes = {g: np.nan for g in ('recurrentes', 'abandonadores', 'nuevos', 'recuperados')}
+        for g in ('recurrentes', 'abandonadores'):
+            r = par[(par['periodo'] == t) & (par['des_categoria'] == cat) & (par['grupo'] == g)]
+            aportes[g] = 100.0 * float(r['brecha_ton_pares'].iloc[0]) / base_t if len(r) else np.nan
+        pt, lo_p, hi_p = float(ip['brecha_ton_pares']), {}, {}
+        for nv in NIVELES_IC:
+            lo_p[nv], hi_p[nv] = float(ip[f'ic_ton_pares_inf_{nv}']), float(ip[f'ic_ton_pares_sup_{nv}'])
+        tot, dlo, dhi, completa = pt, {nv: (pt - lo_p[nv]) ** 2 for nv in NIVELES_IC}, {nv: (hi_p[nv] - pt) ** 2 for nv in NIVELES_IC}, True
+        for g in ('nuevos', 'recuperados'):
+            r = b0[(b0['periodo'] == t) & (b0['des_categoria'] == cat) & (b0['grupo'] == g)]
+            if len(r) == 0 or not bool(r['apto_atribucion'].iloc[0]):
+                completa = False
+                continue
+            r = r.iloc[0]
+            x = float(r['brecha_kg_total']) / 1000.0
+            aportes[g] = 100.0 * x / base_t
+            tot += x
+            for nv in NIVELES_IC:
+                dlo[nv] += (x - float(r[f'ic_kg_inf_{nv}']) / 1000.0) ** 2
+                dhi[nv] += (float(r[f'ic_kg_sup_{nv}']) / 1000.0 - x) ** 2
+        fila = {'ambito': 'integral_4g', 'grupo': 'integral_4g', 'periodo': t, 'des_categoria': cat, 'periodo_str': ip['periodo_str'],
+                'base_accion_ton': base_t, 'brecha_ton_total': tot, 'brecha_pct': 100.0 * tot / base_t, 'integral_completa': completa,
+                'reportable': bool(ip['reportable']) and completa}
+        fila.update({f'aporte_pp_{g}': v for g, v in aportes.items()})
+        for nv in NIVELES_IC:
+            lo, hi = tot - np.sqrt(dlo[nv]), tot + np.sqrt(dhi[nv])
+            fila.update({f'ic_ton_inf_{nv}': lo, f'ic_ton_sup_{nv}': hi, f'ic_pct_inf_{nv}': 100.0 * lo / base_t, f'ic_pct_sup_{nv}': 100.0 * hi / base_t,
+                         f'significativo_{nv}': bool(lo > 0 or hi < 0)})
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
 def banda_atribuible(filas_base_cero):
     """Banda IC80 (en % del propio volumen) por celda x grupo, lista para unir a la acción: (periodo, des_categoria, grupo) -> f_inf, f_sup."""
     d = pd.DataFrame(filas_base_cero)

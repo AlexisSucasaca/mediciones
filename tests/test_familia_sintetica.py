@@ -99,7 +99,9 @@ def test_estrato_base_cero_punta_a_punta(tmp_path):
     script.write_text(src, encoding='utf-8')
     r = ejecutar_familia('mensual', script, 'sintetico', MES, tmp_path / 'on', FAMILIAS, devolver_namespace=True, parametros={'ESTRATO_BASE_CERO': True})
     g = r.grupo
-    assert g is not None and set(g['ambito']) == {'pares', 'base_cero'}
+    assert g is not None and set(g['ambito']) == {'pares', 'base_cero', 'integral_4g'}
+    i4 = g[g['ambito'] == 'integral_4g']
+    assert len(i4) and ((i4[['aporte_pp_recurrentes', 'aporte_pp_abandonadores', 'aporte_pp_nuevos', 'aporte_pp_recuperados']].sum(axis=1, min_count=1) - i4['brecha_pct']).abs() < 0.05)[i4['integral_completa']].all()
     assert set(g[g['ambito'] == 'base_cero']['grupo']) == {'nuevos', 'recuperados'}
     p = g[g['ambito'] == 'pares'].pivot_table(index=['periodo_str', 'des_categoria'], columns='grupo', values='brecha_pct')
     assert ((p['integral'] - p['recurrentes'] - p['abandonadores']).abs() < 0.05).all()       # los grupos suman el integral (salvo redondeo)

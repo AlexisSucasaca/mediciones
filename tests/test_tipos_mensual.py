@@ -152,3 +152,37 @@ def test_banda_atribuible_solo_si_el_estrato_es_apto():
              {'periodo': T, 'des_categoria': 'X', 'grupo': 'recuperados', 'ic_pct_inf_80': 10.0, 'ic_pct_sup_80': 40.0, 'apto_atribucion': False}]
     b = tm.banda_atribuible(filas).set_index('grupo')
     assert b.loc['nuevos', 'ic_pct_sup_80'] == 40.0 and np.isnan(b.loc['recuperados', 'ic_pct_sup_80'])
+
+
+def _fila_pares(g, ton, base_kg=10.0, n=1000, reportable=True):
+    f = {'ambito': 'pares', 'grupo': g, 'periodo': T, 'des_categoria': 'X', 'periodo_str': T.strftime('%Y-%m'), 'n_pares': n, 'base_accion_kg': base_kg,
+         'brecha_ton_pares': ton, 'reportable': reportable}
+    for nv in (80, 90, 95):
+        f[f'ic_ton_pares_inf_{nv}'] = ton - 0.3
+        f[f'ic_ton_pares_sup_{nv}'] = ton + 0.3
+    return f
+
+
+def _fila_b0(g, kg, apto=True):
+    f = {'ambito': 'base_cero', 'grupo': g, 'periodo': T, 'des_categoria': 'X', 'periodo_str': T.strftime('%Y-%m'), 'brecha_kg_total': kg, 'apto_atribucion': apto}
+    for nv in (80, 90, 95):
+        f[f'ic_kg_inf_{nv}'] = kg - 400
+        f[f'ic_kg_sup_{nv}'] = kg + 400
+    return f
+
+
+def test_integral_cuatro_grupos_suma_aportes_y_combina_ic():
+    g = pd.DataFrame([_fila_pares('integral', 1.0), _fila_pares('recurrentes', 1.2), _fila_pares('abandonadores', -0.2), _fila_b0('nuevos', 500.0), _fila_b0('recuperados', 1500.0)])
+    r = tm.integral_cuatro_grupos(g).iloc[0]                                  # base = 10 kg x 1000 = 10 t
+    assert r['brecha_ton_total'] == pytest.approx(1.0 + 0.5 + 1.5)
+    assert r['brecha_pct'] == pytest.approx(30.0)
+    assert r['aporte_pp_recurrentes'] + r['aporte_pp_abandonadores'] + r['aporte_pp_nuevos'] + r['aporte_pp_recuperados'] == pytest.approx(r['brecha_pct'])
+    assert r['ic_ton_sup_80'] - r['brecha_ton_total'] == pytest.approx(np.sqrt(0.3 ** 2 + 0.4 ** 2 + 0.4 ** 2))
+    assert r['integral_completa'] and r['reportable']
+
+
+def test_integral_cuatro_grupos_no_imputa_grupo_no_apto():
+    g = pd.DataFrame([_fila_pares('integral', 1.0), _fila_pares('recurrentes', 1.0), _fila_pares('abandonadores', 0.0), _fila_b0('nuevos', 500.0, apto=False), _fila_b0('recuperados', 1500.0)])
+    r = tm.integral_cuatro_grupos(g).iloc[0]
+    assert r['brecha_ton_total'] == pytest.approx(2.5) and np.isnan(r['aporte_pp_nuevos'])
+    assert not r['integral_completa'] and not r['reportable']
