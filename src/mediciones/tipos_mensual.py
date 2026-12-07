@@ -15,8 +15,8 @@ DOS bloques de medición, porque el contrafactual es distinto:
      total de acción (suma al integral) y, aparte, sobre la base propia del grupo. La de recurrentes es condicionada (el tipo depende de lo que se compró).
 
   2) ESTRATO BASE CERO (nuevos y recuperados). No hay pre: no hay DiD ni pares. El contrafactual de cada cliente de acción es el volumen medio del CONTROL
-     con base cero de su mismo estrato (tipo, oficina, compañía/DEX, segmento, banda de historial en la ventana de 12 meses), con cascada si el estrato no
-     tiene control suficiente. brecha = suma(post_acción - media_post_control_del_estrato) en kg. IC por bootstrap bayesiano (pesos Exp(1)) de AMBOS lados.
+     con base cero de su mismo estrato (tipo, banda de historial en la ventana de 12 meses, oficina, compañía/DEX, segmento), con cascada si el estrato no
+     tiene control suficiente: se suelta primero la geografía y la historia se conserva hasta el final. brecha = suma(post_acción - media_post_control_del_estrato) en kg. IC por bootstrap bayesiano (pesos Exp(1)) de AMBOS lados.
      Sin tendencias paralelas posibles: se reporta el balance (SMD) de la historia previa. Población = la del pool de la celda (activos: historia en la ventana
      o compra actual), la misma de los nuevos de siempre; los activos sin historia que no compran ahora no están, así que la brecha del estrato SIN historia
      mide el tamaño de la compra, no la incidencia (conservador).
@@ -37,7 +37,7 @@ from .parametros import N_BOOT, NIVELES_IC, SEED_BOOT
 
 GRUPOS_PARES = ('recurrentes', 'abandonadores')
 TIPOS_BASE_CERO = ('nuevo', 'recuperado')
-CLAVES_ESTRATO = ['des_oficina', 'nom_compania', 'des_segmento_transaccional', 'banda_hist']   # de más a menos fina; tipo_b nunca se suelta
+CLAVES_ESTRATO = ['banda_hist', 'des_oficina', 'nom_compania', 'des_segmento_transaccional']   # la cascada suelta primero la geografía (el final); la historia previa y tipo_b nunca se sueltan hasta el último nivel
 MIN_CT_ESTRATO = 5            # control mínimo para fiarse de la media de un estrato; si no, se sube un nivel
 CAP_PCTL = 99.5               # misma winsorización por celda del panel de pares
 SMD_MAX = 0.25                # |diferencia estandarizada| de la historia previa por debajo de la cual el estrato se considera balanceado
@@ -99,21 +99,34 @@ def marcar_nuevo(fec_creacion, periodo_ant):
     return (f.notna() & (f > pd.Timestamp(periodo_ant))).to_numpy()
 
 
-def banda_historial(n_meses):
-    n = np.asarray(n_meses)
-    return np.select([n <= 0, n <= 2], ['0', '1-2'], default='3+')
+def banda_historial(n_meses, x_hist=None):
+    """
+    Banda de historia previa en la ventana: meses EXACTOS con compra (0..11) x mitad del volumen histórico (log1p del peso de 12 meses) entre quienes tienen historia.
+    La historia es lo que más explica la compra actual y la acción suele tener más que el control: bandas gruesas dejaban un sesgo (en una simulación sin efecto,
+    +12 % con terciles de 4 tramos de meses; ~0 con meses exactos). La cascada conserva esta banda hasta el final: sin control de su misma historia no hay comparación.
+    """
+    n = np.asarray(n_meses).astype(int)
+    nb = n.astype(str).astype(object)
+    if x_hist is None:
+        return nb
+    x = np.asarray(x_hist, dtype=float)
+    con = n > 0
+    if con.sum() >= 3:
+        q = np.digitize(x, np.quantile(x[con], [0.5]))
+        nb = np.where(con, np.char.add(np.char.add(nb.astype(str), '|h'), q.astype(str)), nb)
+    return nb
 
 
 def _asignar_estratos(ac, ct, claves):
     """
-    Para cada cliente de acción, el estrato más fino (cascada: se sueltan las claves del final) con >= MIN_CT_ESTRATO controles del MISMO tipo_b.
+    Para cada cliente de acción, el estrato más fino (cascada: se sueltan las claves del final, la geografía primero) con >= MIN_CT_ESTRATO controles del MISMO tipo_b y la MISMA banda de historia.
     Devuelve (nivel, id_estrato, tabla): nivel/id = -1 si no hay control. `tabla` (índice = id): nivel, claves, n_ct, media de post y de la historia del control.
     """
     n = len(ac)
     nivel = np.full(n, -1, dtype=int)
     sid = np.full(n, -1, dtype=int)
     filas = []
-    for k in range(len(claves), -1, -1):
+    for k in range(len(claves), 0, -1):                       # nunca baja de [tipo_b, banda_hist]: sin control de su misma historia = sin soporte común (no se compara contra cualquiera)
         cols = ['tipo_b'] + list(claves[:k])
         g = ct.groupby(cols, sort=False).agg(n_ct=('post', 'size'), y_ct=('post', 'mean'), x_ct=('x_hist', 'mean')).reset_index()
         g = g[g['n_ct'] >= MIN_CT_ESTRATO]
@@ -158,7 +171,8 @@ def estimar_estrato(ac, ct, claves=CLAVES_ESTRATO, n_boot=N_BOOT, seed=None, niv
     asig = sid >= 0
     por_cliente = ac.assign(nivel_estrato=np.where(asig, nivel, np.nan))
     por_cliente['did_kg'] = np.nan
-    res = {'n_accion': len(ac), 'n_control': len(ct), 'n_accion_asignados': int(asig.sum()), 'por_cliente': por_cliente}
+    res = {'n_accion': len(ac), 'n_control': len(ct), 'n_accion_asignados': int(asig.sum()), 'pct_sin_soporte': float(100 * (1 - asig.mean())) if len(ac) else np.nan,
+           'por_cliente': por_cliente}
     if not asig.any():
         return res
     y_a, x_a, s_a = ac['post'].to_numpy(float)[asig], ac['x_hist'].to_numpy(float)[asig], sid[asig]
@@ -220,7 +234,6 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
     for c in ('des_oficina', 'nom_compania', 'des_segmento_transaccional'):
         b[c] = b[c].astype(object).where(b[c].notna(), 'SIN DATO')
     b['tipo_b'] = np.where(b['nuevo'], 'nuevo', 'recuperado')
-    b['banda_hist'] = banda_historial(b['n_meses'])
     b['x_hist'] = np.log1p(b['peso_12m'].to_numpy(float))
     pos = b['actual_kg'].to_numpy(float)
     pos = pos[pos > 0]
@@ -229,6 +242,7 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
     filas, clientes = [], []
     for tb in TIPOS_BASE_CERO:
         bb = b[b['tipo_b'] == tb]
+        bb = bb.assign(banda_hist=banda_historial(bb['n_meses'], bb['x_hist']))          # terciles dentro del tipo y la celda (acción y control juntos)
         ac, ct = bb[bb['rol'] == 'AC'], bb[bb['rol'] == 'CT']
         grupo = 'nuevos' if tb == 'nuevo' else 'recuperados'
         fila = {'ambito': 'base_cero', 'grupo': grupo, 'periodo': t, 'des_categoria': cat, 'periodo_str': t.strftime('%Y-%m'),
@@ -236,7 +250,7 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
         for nv in NIVELES_IC:                               # columnas siempre presentes (NaN si no hay brecha que reportar)
             fila.update({f'ic_kg_inf_{nv}': np.nan, f'ic_kg_sup_{nv}': np.nan, f'ic_pct_inf_{nv}': np.nan, f'ic_pct_sup_{nv}': np.nan,
                          f'significativo_{nv}': np.nan})
-        fila.update({'brecha_kg_total': np.nan, 'brecha_pct': np.nan, 'p_valor': np.nan})
+        fila.update({'brecha_kg_total': np.nan, 'brecha_pct': np.nan, 'p_valor': np.nan, 'apto_atribucion': False})
         if len(ac) == 0:
             filas.append(fila); continue
         sem = zlib.crc32(repr((t.strftime('%Y-%m'), cat, tb)).encode())
@@ -245,6 +259,7 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
         cumple = r['n_accion_asignados'] >= n_min and 'brecha_kg_total' in r
         fila.update({k: v for k, v in r.items()})
         fila['cumple_n_min'] = bool(cumple)
+        fila['apto_atribucion'] = bool(cumple and r.get('balance_ok', False))     # sin n suficiente o con la historia desbalanceada, su banda no se usa para atribuir
         fila['n_pares'] = r['n_accion_asignados']
         if not cumple:                                    # sin n suficiente no se reporta la brecha ni su IC (igual que los pares con < N_MIN_PARES)
             for k in [k for k in fila if k.startswith(('ic_', 'significativo_')) or k in ('brecha_kg_total', 'brecha_pct', 'p_valor')]:
@@ -259,6 +274,8 @@ def banda_atribuible(filas_base_cero):
     d = pd.DataFrame(filas_base_cero)
     if d.empty or 'ic_pct_inf_80' not in d.columns:
         return pd.DataFrame(columns=['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80'])
+    apto = d['apto_atribucion'].fillna(False).astype(bool) if 'apto_atribucion' in d.columns else pd.Series(True, index=d.index)
+    d = d.assign(ic_pct_inf_80=d['ic_pct_inf_80'].where(apto), ic_pct_sup_80=d['ic_pct_sup_80'].where(apto))
     return d[['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80']]
 
 

@@ -102,3 +102,53 @@ def test_atribuir_base_cero_techo_de_la_banda_con_piso_en_cero():
 def test_marcar_nuevo_misma_regla_que_atribucion():
     f = pd.Series(['2025-12-01', '2025-09-01', None])
     assert list(tm.marcar_nuevo(f, '2025-10-01')) == [True, False, False]       # fecha desconocida = recuperado
+
+
+def _sim_historia(seed, efecto=0.0, n_ac=500, n_ct=3000):
+    """La acción tiene MÁS historia previa que el control y el volumen actual depende de la historia (selección). `efecto` = alza multiplicativa real del piloto."""
+    rng = np.random.default_rng(seed)
+    filas = []
+    for rol, n, lam in (('AC', n_ac, 4.0), ('CT', n_ct, 2.0)):
+        nm = np.clip(rng.poisson(lam, n), 0, 11)
+        base = 8 + 14 * nm
+        y = np.where(rng.random(n) < np.clip(0.15 + 0.1 * nm, 0, 0.95), rng.gamma(3, base / 3), 0.0) * ((1 + efecto) if rol == 'AC' else 1.0)
+        filas.append(pd.DataFrame({'rol': rol, 'nuevo': False, 'des_oficina': rng.choice(['LIMA', 'NORTE', 'SUR'], n), 'nom_compania': rng.choice(['D1', 'D2', 'D3', 'D4'], n),
+                                   'des_segmento_transaccional': rng.choice(['S1', 'S2'], n), 'actual_kg': y, 'n_meses': nm, 'peso_12m': nm * 30.0 * rng.lognormal(0, .4, n)}))
+    return pd.concat(filas, ignore_index=True)
+
+
+def _rec(efecto, semillas=range(6)):
+    out = []
+    for s in semillas:
+        f, _ = tm.brechas_base_cero_celda(T, 'X', _sim_historia(s, efecto), n_boot=200)
+        out.append({r['grupo']: r for r in f}['recuperados'])
+    return out
+
+
+def test_estrato_no_inventa_brecha_cuando_la_accion_solo_tiene_mas_historia():
+    """Sin efecto del piloto, una acción con más historia previa NO debe salir con brecha (antes: ~+12 % con IC que excluía el cero)."""
+    r = _rec(0.0)
+    assert abs(np.mean([x['brecha_pct'] for x in r])) < 4.0
+    assert np.mean([x['ic_pct_inf_80'] <= 0 <= x['ic_pct_sup_80'] for x in r]) >= 0.6            # el IC80 cubre el cero en la mayoría (nominal 80 %)
+    assert all(x['pct_sin_soporte'] > 0 for x in r)                                               # la historia sin control comparable se excluye y se reporta
+
+
+def test_estrato_recupera_el_efecto_con_selector_de_historia():
+    r = _rec(0.25)
+    assert np.mean([x['brecha_pct'] for x in r]) == pytest.approx(100 * 0.25 / 1.25, abs=4.0)     # fracción del volumen de acción atribuible: 0.25/1.25 = 20 %
+
+
+def test_banda_sin_control_de_su_historia_queda_sin_soporte_y_sin_brecha_inventada():
+    b = _sim_historia(1, 0.0, n_ac=200, n_ct=400)
+    b.loc[(b['rol'] == 'CT') & (b['n_meses'] >= 6), 'n_meses'] = 0       # el control no tiene a nadie con historia larga
+    f, cli = tm.brechas_base_cero_celda(T, 'X', b, n_boot=100)
+    c = cli[cli['grupo'] == 'recuperados']
+    assert c['did_kg'].isna().any() and c['did_kg'].notna().any()          # una parte de la acción queda sin control comparable (NaN), el resto se compara
+    assert {r['grupo']: r for r in f}['recuperados']['pct_sin_soporte'] > 0
+
+
+def test_banda_atribuible_solo_si_el_estrato_es_apto():
+    filas = [{'periodo': T, 'des_categoria': 'X', 'grupo': 'nuevos', 'ic_pct_inf_80': 10.0, 'ic_pct_sup_80': 40.0, 'apto_atribucion': True},
+             {'periodo': T, 'des_categoria': 'X', 'grupo': 'recuperados', 'ic_pct_inf_80': 10.0, 'ic_pct_sup_80': 40.0, 'apto_atribucion': False}]
+    b = tm.banda_atribuible(filas).set_index('grupo')
+    assert b.loc['nuevos', 'ic_pct_sup_80'] == 40.0 and np.isnan(b.loc['recuperados', 'ic_pct_sup_80'])

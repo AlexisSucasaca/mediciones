@@ -611,7 +611,7 @@ if ESTRATO_BASE_CERO:
             _cb.append(c_)
     _bb = pd.DataFrame(_fb)
     if len(_bb):
-        _bb["reportable"] = _bb["cumple_n_min"].fillna(False).astype(bool)
+        _bb["reportable"] = _bb["apto_atribucion"].fillna(False).astype(bool)      # n suficiente Y historia previa balanceada
     CLIENTES_BASE_CERO = pd.concat(_cb, ignore_index=True) if _cb else pd.DataFrame()
     df_brechas_grupo = pd.concat([_bp, _bb], ignore_index=True).sort_values(["periodo", "des_categoria", "ambito", "grupo"]).reset_index(drop=True)
     print(f"Brechas por grupo: {len(df_brechas_grupo)} filas (pares + base cero).")
