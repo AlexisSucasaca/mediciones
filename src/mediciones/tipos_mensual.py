@@ -320,14 +320,15 @@ def integral_cuatro_grupos(df_grupo):
     return pd.DataFrame(filas)
 
 
-def banda_atribuible(filas_base_cero):
-    """Banda IC80 (en % del propio volumen) por celda x grupo, lista para unir a la acción: (periodo, des_categoria, grupo) -> f_inf, f_sup."""
+def banda_atribuible(filas_base_cero, nivel=80):
+    """Banda ICnivel (en % del propio volumen) por celda x grupo, lista para unir a la acción: (periodo, des_categoria, grupo) -> f_inf, f_sup. Solo estratos aptos."""
     d = pd.DataFrame(filas_base_cero)
-    if d.empty or 'ic_pct_inf_80' not in d.columns:
-        return pd.DataFrame(columns=['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80'])
+    ci, cs = f'ic_pct_inf_{nivel}', f'ic_pct_sup_{nivel}'
+    if d.empty or ci not in d.columns:
+        return pd.DataFrame(columns=['periodo', 'des_categoria', 'grupo', ci, cs])
     apto = d['apto_atribucion'].fillna(False).astype(bool) if 'apto_atribucion' in d.columns else pd.Series(True, index=d.index)
-    d = d.assign(ic_pct_inf_80=d['ic_pct_inf_80'].where(apto), ic_pct_sup_80=d['ic_pct_sup_80'].where(apto))
-    return d[['periodo', 'des_categoria', 'grupo', 'ic_pct_inf_80', 'ic_pct_sup_80']]
+    d = d.assign(**{ci: d[ci].where(apto), cs: d[cs].where(apto)})
+    return d[['periodo', 'des_categoria', 'grupo', ci, cs]]
 
 
 def atribuir_base_cero(toneladas_actual, ic_inf, ic_sup):
@@ -371,3 +372,63 @@ def cargar_fec_creacion(ejecutar, indice, sql=SQL_FEC_CREACION, minimo_cobertura
     if cob < minimo_cobertura:
         print(f'[AVISO] cobertura de fec_creacion < {100 * minimo_cobertura:.0f}%: revisar el formato del código de cliente (ceros a la izquierda).')
     return out
+
+
+# ───────────────────────────── 3) familia cosechas (Champion): estrato base cero por categoría x mes calendario ─────────────────────────────
+def brechas_base_cero_cosechas(panel, piv, atributos, fec_creacion, tratados, n_boot=N_BOOT):
+    """
+    Estrato base cero de Champion (nuevos = no existía hace 12 meses; recuperados = existía y no compró). Una celda por categoría x mes calendario del panel de acción.
+      panel: panel YoY de la acción (cod_cliente, des_categoria, periodo, peso_ant, ...). piv: cod_cliente, des_categoria, periodo, peso (kg) de TODA la base.
+      atributos: des_oficina / nom_compania / des_segmento_transaccional por cod_cliente. fec_creacion: Serie cod_cliente -> fecha. tratados: clientes de acción (no son control).
+    AC = acción con peso_ant == 0 en ese mes; CT = no tratados con base 0 en t-12. Ambos con historia en t-12..t-1 o compra actual (misma población activa que CPB/CPM).
+    Devuelve DataFrame con las filas de las celdas (esquema de brechas_base_cero_celda).
+    """
+    tr = set(tratados)
+    filas = []
+    for cat, pc in panel.groupby('des_categoria'):
+        W = (piv[piv['des_categoria'] == cat].pivot_table(index='cod_cliente', columns='periodo', values='peso', aggfunc='sum').fillna(0.0).clip(lower=0.0))
+        for t, pt in pc.groupby('periodo'):
+            t = pd.Timestamp(t)
+            meses = list(pd.date_range(t - pd.DateOffset(months=12), t - pd.DateOffset(months=1), freq='MS'))
+            V = W.reindex(columns=meses + [t], fill_value=0.0)
+            hist, actual = V[meses], V[t]
+            ac_ids = pd.Index(pt.loc[pt['peso_ant'] == 0, 'cod_cliente'].unique()).intersection(V.index)
+            ct_ids = V.index[~V.index.isin(tr) & (hist.iloc[:, 0].to_numpy() == 0)]
+            idx = ac_ids.append(ct_ids)
+            b0 = pd.DataFrame({'rol': ['AC'] * len(ac_ids) + ['CT'] * len(ct_ids)}, index=idx)
+            h = hist.reindex(idx).fillna(0.0)
+            b0['actual_kg'] = actual.reindex(idx).fillna(0.0).to_numpy()
+            b0['n_meses'] = (h > 0).sum(axis=1).to_numpy()
+            b0['peso_12m'] = h.sum(axis=1).to_numpy()
+            b0 = b0[(b0['peso_12m'] > 0) | (b0['actual_kg'] > 0)]                         # población activa
+            for c in ('des_oficina', 'nom_compania', 'des_segmento_transaccional'):
+                b0[c] = atributos[c].reindex(b0.index).to_numpy()
+            b0['nuevo'] = marcar_nuevo(fec_creacion.reindex(b0.index).to_numpy(), t - pd.DateOffset(months=12))
+            f, _ = brechas_base_cero_celda(t, cat, b0, n_boot=n_boot)
+            filas += f
+    return pd.DataFrame(filas)
+
+
+def atribuir_base_cero_panel(panel, filas, niveles=(80, 90, 95)):
+    """
+    Atribuible de los nuevos (no_existia_periodo_pasado) y reactivados con compra en el panel de acción de Champion: crecimiento = techo de la banda ICnivel de su estrato
+    (tipo x categoría x mes), piso 0; sin banda -> NaN. Reemplaza ic_pct_*_<nv>, crec_atrib_<nv>_pct, ton_atrib_<nv> y flg_sin_banda de esas filas y marca flg_base_cero.
+    """
+    p = panel.copy()
+    est = p['flg_estado_yoy']
+    m = (est.isin(['no_existia_periodo_pasado', 'reactivado']) & (p['toneladas_actual'] > 0)).to_numpy()
+    p['flg_base_cero'] = m
+    llave = pd.DataFrame({'periodo': p['periodo'].to_numpy(), 'des_categoria': p['des_categoria'].to_numpy(),
+                          'grupo': np.where(est == 'no_existia_periodo_pasado', 'nuevos', 'recuperados')})
+    for nv in niveles:
+        b = banda_atribuible(filas, nv) if len(filas) else pd.DataFrame(columns=['periodo', 'des_categoria', 'grupo', f'ic_pct_inf_{nv}', f'ic_pct_sup_{nv}'])
+        j = llave.merge(b, on=['periodo', 'des_categoria', 'grupo'], how='left')
+        lo, hi = j[f'ic_pct_inf_{nv}'].to_numpy(float), j[f'ic_pct_sup_{nv}'].to_numpy(float)
+        crec, ton, sb = atribuir_base_cero(p['toneladas_actual'].to_numpy(float), lo, hi)
+        for col, val in ((f'ic_pct_inf_{nv}', lo), (f'ic_pct_sup_{nv}', hi), (f'crec_atrib_{nv}_pct', crec), (f'ton_atrib_{nv}', ton)):
+            v = p[col].to_numpy(float).copy()
+            v[m] = val[m]
+            p[col] = v
+        if nv == 80:
+            p['flg_sin_banda'] = np.where(m, np.isnan(lo) | np.isnan(hi), p['flg_sin_banda'].to_numpy(bool))
+    return p

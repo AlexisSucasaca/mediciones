@@ -186,3 +186,67 @@ def test_integral_cuatro_grupos_no_imputa_grupo_no_apto():
     r = tm.integral_cuatro_grupos(g).iloc[0]
     assert r['brecha_ton_total'] == pytest.approx(2.5) and np.isnan(r['aporte_pp_nuevos'])
     assert not r['integral_completa'] and not r['reportable']
+
+
+def _champion_sintetico(efecto, seed=0, n_ac=400, n_ct=3000):
+    """Champion mínimo: clientes de acción y control, 24 meses; los nuevos/reactivados de acción compran de más en `efecto`."""
+    rng = np.random.default_rng(seed)
+    meses = pd.date_range('2025-01-01', '2026-10-01', freq='MS')
+    t = pd.Timestamp('2026-10-01')
+    filas, fec = [], {}
+    for pref, n, trat in (('A', n_ac, True), ('C', n_ct, False)):
+        for i in range(n):
+            cid = f'{pref}{i:05d}'
+            tipo = rng.choice(['rec', 'nuevo', 'react'], p=[.5, .25, .25])
+            fec[cid] = pd.Timestamp('2026-02-15') if tipo == 'nuevo' else pd.Timestamp('2020-01-01')
+            ini = 14 if tipo in ('nuevo', 'react') else 0                     # base 0 en t-12 para nuevos/reactivados
+            ini = 14 if tipo == 'nuevo' else (10 if tipo == 'react' else 0)
+            for k, m in enumerate(meses):
+                if tipo == 'react' and k < 10 and m != pd.Timestamp('2025-10-01'):
+                    comp = (k % 3 == 0) and k > 3                              # reactivado: algo de historia previa, base (t-12=2025-10) = 0
+                elif tipo == 'nuevo' and k < 14:
+                    comp = False
+                else:
+                    comp = rng.random() < .6
+                if m == pd.Timestamp('2025-10-01') and tipo != 'rec':
+                    comp = False
+                v = rng.gamma(3, 10) if comp else 0.0
+                if trat and m == t and tipo != 'rec' and v > 0:
+                    v *= (1 + efecto)
+                filas.append((cid, 'Galletas', m, v))
+    piv = pd.DataFrame(filas, columns=['cod_cliente', 'des_categoria', 'periodo', 'peso'])
+    ac = [c for c in fec if c.startswith('A')]
+    W = piv[piv['cod_cliente'].isin(ac)].set_index(['cod_cliente', 'periodo'])['peso'].unstack()
+    panel = pd.DataFrame({'cod_cliente': ac, 'des_categoria': 'Galletas', 'periodo': t, 'peso_ant': W[pd.Timestamp('2025-10-01')].reindex(ac).to_numpy(),
+                          'peso': W[t].reindex(ac).to_numpy()})
+    panel['toneladas_actual'] = panel['peso'] / 1000
+    est = np.select([(panel['peso_ant'] == 0) & (panel['peso'] > 0) & (pd.Series([fec[c] for c in panel['cod_cliente']]) > pd.Timestamp('2025-10-01')).to_numpy(),
+                     (panel['peso_ant'] == 0) & (panel['peso'] > 0), (panel['peso_ant'] == 0)],
+                    ['no_existia_periodo_pasado', 'reactivado', 'sin_compra_ambos'], 'normal')
+    panel['flg_estado_yoy'] = est
+    panel['flg_sin_banda'] = True
+    for nv in (80, 90, 95):
+        for c in (f'ic_pct_inf_{nv}', f'ic_pct_sup_{nv}', f'crec_atrib_{nv}_pct', f'ton_atrib_{nv}'):
+            panel[c] = np.nan
+    atr = pd.DataFrame({'des_oficina': 'LIMA', 'nom_compania': 'D1', 'des_segmento_transaccional': 'S1'}, index=list(fec))
+    return panel, piv, atr, pd.Series(fec), ac
+
+
+def test_champion_base_cero_efecto_cero_no_inventa_brecha_y_atribuye_menos_que_el_100pct():
+    panel, piv, atr, fec, ac = _champion_sintetico(0.0)
+    f = tm.brechas_base_cero_cosechas(panel, piv, atr, fec, ac, n_boot=100)
+    assert set(f['grupo']) == {'nuevos', 'recuperados'}
+    p2 = tm.atribuir_base_cero_panel(panel, f)
+    m = p2['flg_base_cero']
+    assert m.sum() > 0 and set(p2.loc[m, 'flg_estado_yoy']) <= {'no_existia_periodo_pasado', 'reactivado'}
+    ton_act = p2.loc[m, 'toneladas_actual']
+    ton_at = p2.loc[m, 'ton_atrib_80']
+    assert (ton_at.isna() | ((ton_at >= 0) & (ton_at <= ton_act + 1e-12))).all()
+    assert ton_at.sum() < 0.6 * ton_act.sum()                                  # sin efecto real, el atribuible es una fracción chica (techo del IC80), no el 100 %
+    assert not p2.loc[~m, 'flg_base_cero'].any()
+
+
+def test_champion_base_cero_recupera_efecto_real():
+    panel, piv, atr, fec, ac = _champion_sintetico(0.5, seed=3, n_ac=500)
+    f = tm.brechas_base_cero_cosechas(panel, piv, atr, fec, ac, n_boot=150).set_index('grupo')
+    assert (f['brecha_pct'] > 15).all()                                        # efecto +50 % sobre el contrafactual => ~33 % del volumen de acción

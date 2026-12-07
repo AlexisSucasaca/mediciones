@@ -19,6 +19,7 @@ familias:
     salida_ton: base_calculo_toneladas
     salida_brecha: base_calculo_brecha
     salida_esp: base_calculo_espejos
+    salida_grupo: df_brechas_grupo         # brechas de nuevos/reactivados (estrato base cero; solo con estrato_base_cero)
   cosechas:                      # evaluación por cosecha, mes relativo, estado congelado (surtido, Champion)
     scripts: [metodologia, exportar]
     variable_mes: MES_CIERRE_OVERRIDE
@@ -69,4 +70,5 @@ programas:
     script: champion
     pares: {tipo: cosechas, ruta: "outputs/Champion Minimayorista - Medición/df_matches.csv"}
     metodo_ub: notebook          # mismo cálculo de UB que CPB/CPM (ver surtido_motor)
+    estrato_base_cero: true      # nuevos y reactivados contra control base cero con IC80 (ver tipos_mensual.py). NO fusionar a main sin validar el dry_run (cambia el atribuible de nuevos y reactivados)
     nota: "Champion Minimayorista. Pares congelados en outputs/ (df_matches.csv + meta_pares_congelados.json). Cambios de código: equivalencias_codigos.csv. Ver LEEME.md."

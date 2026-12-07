@@ -2355,22 +2355,44 @@ panel = aplicar_banda(panel, 80)   # OFICIAL
 panel = aplicar_banda(panel, 90)   # escenarios de IC (lámina de escenarios del PPT)
 panel = aplicar_banda(panel, 95)   # referencia
 
+# ── ESTRATO BASE CERO (solo con ESTRATO_BASE_CERO): nuevos (no existía) y reactivados dejan de atribuirse al 100% / 0 ──────────────────────────────────────────────
+# Su brecha se estima contra el control base cero del mismo estrato (historia de compra x oficina x DEX x segmento) por categoría x mes, con IC80/90/95; su atribuible es el techo de
+# la banda del estrato (piso 0), como los antiguos. Sin banda (n insuficiente o historia desbalanceada) = NaN en ton_atrib y 0 en valor_atribuible. Ver tipos_mensual.py.
+panel['flg_base_cero'] = False
+df_brechas_grupo = pd.DataFrame()
+if globals().get('ESTRATO_BASE_CERO', False):
+    from mediciones import tipos_mensual as _tm
+    _attrs_b0 = (base_seg_limpio.sort_values('periodo').groupby('cod_cliente').tail(1)
+                 .set_index('cod_cliente')[['des_oficina', 'nom_compania', 'des_segmento_transaccional']])
+    df_brechas_grupo = _tm.brechas_base_cero_cosechas(panel, piv, _attrs_b0, fec_creacion_map, cli_cos.index)
+    if len(df_brechas_grupo):
+        df_brechas_grupo['reportable'] = df_brechas_grupo['apto_atribucion'].fillna(False).astype(bool)
+        df_brechas_grupo = df_brechas_grupo.sort_values(['periodo', 'des_categoria', 'grupo']).reset_index(drop=True)
+    panel = _tm.atribuir_base_cero_panel(panel, df_brechas_grupo)
+    print(f"\n[ESTRATO BASE CERO] {int(panel['flg_base_cero'].sum()):,} filas cliente-mes (nuevos + reactivados con compra); celdas de estrato: {len(df_brechas_grupo)}")
+    if len(df_brechas_grupo):
+        print(df_brechas_grupo.pivot_table(index=['des_categoria', 'grupo'], columns='periodo_str', values='brecha_pct').round(1).to_string())
+        _nb = df_brechas_grupo[df_brechas_grupo['balance_ok'] == False]
+        if len(_nb):
+            print(f"[AVISO] {len(_nb)} celdas con historia previa desbalanceada (|SMD| > {_tm.SMD_MAX}): su banda no se usa para atribuir.")
+
 yoy_c = panel['yoy_pct_raw'].replace(np.inf, np.nan)
 # dtype object: True / False / NaN (sin banda o cliente nuevo -> no aplica). Un bool puro no admite NaN.
 panel['flg_bajo_esperado']  = (yoy_c < panel['ic_pct_inf_80']).astype(object)
 panel['flg_sobre_esperado'] = (yoy_c > panel['ic_pct_sup_80']).astype(object)
-panel.loc[panel.flg_sin_banda | (panel.flg_estado_yoy == 'no_existia_periodo_pasado'),
+panel.loc[panel.flg_sin_banda | (panel.flg_estado_yoy == 'no_existia_periodo_pasado') | panel['flg_base_cero'],
           ['flg_bajo_esperado', 'flg_sobre_esperado']] = np.nan
 
 # ── valor_atribuible: el número final, Suma directa en tabla dinámica ────────
 es_nuevo = panel['flg_estado_yoy'] == 'no_existia_periodo_pasado'
 es_activo = panel['toneladas_actual'] > 0
+es_nuevo_puro = es_nuevo & ~panel['flg_base_cero']          # nuevos que siguen con volumen puro (sin ESTRATO_BASE_CERO: todos)
 panel['valor_atribuible'] = np.select(
-    [es_nuevo, es_activo], [panel['toneladas_actual'], panel['ton_atrib_80'].fillna(0.0)], default=0.0)
+    [es_nuevo_puro, es_activo], [panel['toneladas_actual'], panel['ton_atrib_80'].fillna(0.0)], default=0.0)
 # Escenarios: mismo valor_atribuible pero topando a la banda IC90 / IC95 (80 = oficial)
 for _n in (90, 95):
     panel[f'valor_atribuible_{_n}'] = np.select(
-        [es_nuevo, es_activo], [panel['toneladas_actual'], panel[f'ton_atrib_{_n}'].fillna(0.0)], default=0.0)
+        [es_nuevo_puro, es_activo], [panel['toneladas_actual'], panel[f'ton_atrib_{_n}'].fillna(0.0)], default=0.0)
 panel['ton_con_crecimiento'] = np.where(~es_nuevo & es_activo & (panel['ton_atrib_80'] > 0), panel['valor_atribuible'], 0.0)
 panel['ton_sin_crecimiento'] = np.where(~es_nuevo & es_activo & (panel['ton_atrib_80'] < 0), panel['valor_atribuible'], 0.0)
 panel['ton_nuevos'] = np.where(es_nuevo, panel['valor_atribuible'], 0.0)
@@ -2379,7 +2401,7 @@ panel['ton_neto_sin_nuevos'] = panel['ton_con_crecimiento'] + panel['ton_sin_cre
 desf = (panel['ton_neto_sin_nuevos'] + panel['ton_nuevos'] - panel['valor_atribuible']).abs()
 assert (desf > 1e-6).sum() == 0, "con_crecimiento + sin_crecimiento + nuevos != valor_atribuible"
 # Verificación del punto 3: nuevos con atribuible por brecha (debe ser 0)
-assert panel.loc[es_nuevo, 'ton_atrib_80'].notna().sum() == 0, "un cliente nuevo tiene brecha atribuible"
+assert panel.loc[es_nuevo_puro, 'ton_atrib_80'].notna().sum() == 0, "un cliente nuevo tiene brecha atribuible"
 
 df_incremental = panel.copy()
 print(f"\ndf_incremental: {len(df_incremental):,} filas | {df_incremental.cod_cliente.nunique():,} clientes")
@@ -2402,6 +2424,8 @@ di['_ant_bruto']  = np.where(es_ant, di['toneladas_variacion'], 0.0)
 di['_nuevos']     = np.where(es_nue, di['toneladas_actual'], 0.0)
 for n in (80, 90, 95):
     di[f'_ant_atrib_{n}'] = np.where(es_ant, di[f'ton_atrib_{n}'].fillna(0.0), 0.0)
+    # atribuido a los nuevos en cada escenario: volumen puro (sin estrato base cero) o lo que respalda la banda ICn de su estrato
+    di[f'_nue_atrib_{n}'] = np.where(es_nue, di['valor_atribuible' if n == 80 else f'valor_atribuible_{n}'].fillna(0.0), 0.0)
 
 
 def resumen_escenarios(grupo):
@@ -2409,9 +2433,11 @@ def resumen_escenarios(grupo):
         n_clientes=('cod_cliente', 'nunique'),
         ton_nuevos_bruto_eq_atrib=('_nuevos', 'sum'), ton_antiguos_bruto=('_ant_bruto', 'sum'),
         ton_antiguos_atrib_80=('_ant_atrib_80', 'sum'), ton_antiguos_atrib_90=('_ant_atrib_90', 'sum'),
-        ton_antiguos_atrib_95=('_ant_atrib_95', 'sum')).reset_index()
+        ton_antiguos_atrib_95=('_ant_atrib_95', 'sum'),
+        _nue_80=('_nue_atrib_80', 'sum'), _nue_90=('_nue_atrib_90', 'sum'), _nue_95=('_nue_atrib_95', 'sum')).reset_index()
     for n in (80, 90, 95):
-        g[f'ton_total_atrib_{n}'] = g['ton_nuevos_bruto_eq_atrib'] + g[f'ton_antiguos_atrib_{n}']
+        g[f'ton_total_atrib_{n}'] = g[f'_nue_{n}'] + g[f'ton_antiguos_atrib_{n}']
+    g = g.drop(columns=['_nue_80', '_nue_90', '_nue_95'])
     g['dif_pct_90_vs_80'] = 100 * (g['ton_total_atrib_90'] / g['ton_total_atrib_80'] - 1)
     g['dif_pct_95_vs_80'] = 100 * (g['ton_total_atrib_95'] / g['ton_total_atrib_80'] - 1)
     return g.round(3)
@@ -2450,7 +2476,7 @@ df_nuevos_kg = pd.concat([df_nuevos_kg, _tn], ignore_index=True).round(3)
 
 # Toneladas atribuibles (IC80) por COHORTE DE ENTRADA × mes calendario (equivale a las filas G01/G02/G03
 # del PPT). La brecha % por cohorte de entrada NO se calcula: cada cohorte de abr-jun tiene <30 pares.
-di['_ton_total_80'] = di['_nuevos'] + di['_ant_atrib_80']
+di['_ton_total_80'] = di['_nue_atrib_80'] + di['_ant_atrib_80']
 df_ton_cohorte = (di.groupby(['des_categoria', 'cohorte_entrada', 'periodo'])
                   .agg(n_clientes=('cod_cliente', 'nunique'), ton_atrib_antiguos_80=('_ant_atrib_80', 'sum'),
                        ton_nuevos_puro=('_nuevos', 'sum'), ton_atrib_total_80=('_ton_total_80', 'sum'))
@@ -2577,10 +2603,12 @@ def construir_vista_toneladas(extra_cols, nombre_vista):
     nue = bv[bv.flg_estado_yoy == 'no_existia_periodo_pasado']                 # nuevos: volumen puro
     g_ant = ant.groupby(group_cols)['ton_atrib_80'].sum().rename('ton_atrib_antiguos_80')
     g_nue = nue.groupby(group_cols)['toneladas_actual'].sum().rename('ton_nuevos_puro')
+    g_nue_atrib = nue.groupby(group_cols)['valor_atribuible'].sum().rename('_ton_nuevos_atrib')    # = ton_nuevos_puro sin estrato base cero
     n_ant = ant.groupby(group_cols)['cod_cliente'].nunique().rename('n_clientes_antiguos')
     n_nue = nue.groupby(group_cols)['cod_cliente'].nunique().rename('n_clientes_nuevos')
-    out = pd.concat([g_ant, g_nue, n_ant, n_nue], axis=1).fillna(0.0).reset_index()
-    out['ton_atrib_total_80'] = out['ton_atrib_antiguos_80'] + out['ton_nuevos_puro']
+    out = pd.concat([g_ant, g_nue, g_nue_atrib, n_ant, n_nue], axis=1).fillna(0.0).reset_index()
+    out['ton_atrib_total_80'] = out['ton_atrib_antiguos_80'] + out['_ton_nuevos_atrib']
+    out = out.drop(columns=['_ton_nuevos_atrib'])
     out['mes_rel'] = ((out.periodo.dt.year - out.cosecha_grupo.dt.year) * 12
                       + (out.periodo.dt.month - out.cosecha_grupo.dt.month))
     if 'des_categoria' in extra_cols:
