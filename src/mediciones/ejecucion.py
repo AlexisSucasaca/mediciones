@@ -27,6 +27,7 @@ class ResultadoFamilia:
     namespace: Optional[dict] = None     # variables intermedias (df_panel, df_base_completa...) para depurar
     insumos: list = field(default_factory=list)   # consultas a BigQuery de esta corrida (hash de SQL y de contenido)
     grupo: Optional[pd.DataFrame] = None         # brechas por tipo de cliente (CPB/CPM con estrato_base_cero): recurrentes, abandonadores, nuevos, recuperados
+    grupo_cli: Optional[pd.DataFrame] = None     # nuevos y recuperados de acción por cliente (did_kg contra su estrato) para cortar por oficina / DEX
 
 
 def nueva_corrida_id(mes):
@@ -81,8 +82,11 @@ def ejecutar_familia(familia, script_programa, programa, mes, workdir, familias_
     esp = ns.get(cfg.get('salida_esp', ''))
     grp = ns.get(cfg.get('salida_grupo', ''))
     grp = grp if isinstance(grp, pd.DataFrame) and len(grp) else None
+    gcli = ns.get(cfg.get('salida_grupo_cli', ''))
+    gcli = gcli if isinstance(gcli, pd.DataFrame) and len(gcli) else None
     return ResultadoFamilia(ton.copy(), bre.copy(), time.time() - t0, None if esp is None else esp.copy(),
-                            ns if devolver_namespace else None, list(capa.entradas), None if grp is None else grp.copy())
+                            ns if devolver_namespace else None, list(capa.entradas), None if grp is None else grp.copy(),
+                            None if gcli is None else gcli.copy())
 
 
 def script_de_programa(prog):

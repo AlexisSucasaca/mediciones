@@ -250,3 +250,12 @@ def test_champion_base_cero_recupera_efecto_real():
     panel, piv, atr, fec, ac = _champion_sintetico(0.5, seed=3, n_ac=500)
     f = tm.brechas_base_cero_cosechas(panel, piv, atr, fec, ac, n_boot=150).set_index('grupo')
     assert (f['brecha_pct'] > 15).all()                                        # efecto +50 % sobre el contrafactual => ~33 % del volumen de acción
+
+
+def test_base_cero_devuelve_tabla_por_cliente_con_oficina_y_cod_cliente():
+    b = _sim_historia(2, 0.2, n_ac=200, n_ct=800)
+    b.index = [f'C{i:05d}' for i in range(len(b))]
+    _, cli = tm.brechas_base_cero_celda(T, 'X', b, n_boot=50)
+    assert set(tm.COLS_CLIENTE_BASE_CERO) <= set(cli.columns)
+    assert cli['cod_cliente'].str.startswith('C').all() and set(cli['grupo']) <= {'nuevos', 'recuperados'}
+    assert cli['des_oficina'].notna().all() and (cli['did_kg'].notna().sum() > 0)

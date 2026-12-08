@@ -85,7 +85,7 @@ def _say(verbose, *a):
         print(*a)
 
 
-def _guardar_crudas(raiz, corrida_id, p, ton, bre, esp=None, grupo=None):
+def _guardar_crudas(raiz, corrida_id, p, ton, bre, esp=None, grupo=None, grupo_cli=None):
     d = Path(raiz) / 'runs' / corrida_id
     d.mkdir(parents=True, exist_ok=True)
     ton.to_parquet(d / f'{p}_ton.parquet', index=False)
@@ -94,6 +94,8 @@ def _guardar_crudas(raiz, corrida_id, p, ton, bre, esp=None, grupo=None):
         esp.to_parquet(d / f'{p}_espejos.parquet', index=False)
     if grupo is not None:
         grupo.to_parquet(d / f'{p}_grupos.parquet', index=False)
+    if grupo_cli is not None:
+        grupo_cli.to_parquet(d / f'{p}_grupos_cli.parquet', index=False)
 
 
 def ubicar_fallo(exc):
@@ -138,9 +140,9 @@ def _cargar_crudas(raiz, p, mes):
     return ton, bre, (pd.read_parquet(f_esp) if f_esp.exists() else None)
 
 
-def _cargar_grupo(raiz, p, mes):
-    """Brechas por tipo de cliente de la última corrida guardada del mes (None si no hay)."""
-    cand = sorted((Path(raiz) / 'runs').glob(f'{mes:%Y%m}_*/{p}_grupos.parquet'))
+def _cargar_grupo(raiz, p, mes, sufijo='grupos'):
+    """Brechas por tipo de cliente (sufijo 'grupos') o nuevos/recuperados por cliente ('grupos_cli') de la última corrida guardada del mes (None si no hay)."""
+    cand = sorted((Path(raiz) / 'runs').glob(f'{mes:%Y%m}_*/{p}_{sufijo}.parquet'))
     return pd.read_parquet(cand[-1]) if cand else None
 
 
@@ -285,14 +287,16 @@ def correr_mes(mes, programas, *, modo='dry_run', ejecutar=True, reproceso=False
                                          insumos=insumos, contenidos=contenidos, parametros=params)
                     ton_raw, bre_raw, esp_raw, seg = r.ton, r.bre, r.esp, r.segundos
                     trazabilidad.completar_con_insumos(res[p]['manifiesto'], r.insumos)
-                    _guardar_crudas(raiz, co.corrida_id, p, ton_raw, bre_raw, esp_raw, r.grupo)
+                    _guardar_crudas(raiz, co.corrida_id, p, ton_raw, bre_raw, esp_raw, r.grupo, r.grupo_cli)
                     res[p]['grupo'] = r.grupo
+                    res[p]['grupo_cli'] = r.grupo_cli
                     if r.insumos:
                         origen = pd.Series([e['origen'] for e in r.insumos]).value_counts().to_dict()
                         _say(verbose, f"[{p}] insumos: {len(r.insumos)} consultas {origen}; hash {res[p]['manifiesto']['hash_insumos']}")
                 else:
                     ton_raw, bre_raw, esp_raw = _cargar_crudas(raiz, p, mes)
                     res[p]['grupo'] = _cargar_grupo(raiz, p, mes)
+                    res[p]['grupo_cli'] = _cargar_grupo(raiz, p, mes, 'grupos_cli')
             else:
                 raise ValueError(f"{p}: motor '{prog.motor}' no soportado (solo 'familia'; los motores-notebook se retiraron)")
             res[p].update(ton_raw=ton_raw, bre_raw=bre_raw, esp_raw=esp_raw, segundos=seg)

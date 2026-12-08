@@ -12,6 +12,7 @@ familias:
     salida_brecha: base_calculo_brecha
     salida_esp: base_calculo_espejos
     salida_grupo: df_brechas_grupo         # brechas por tipo de cliente (solo con estrato_base_cero)
+    salida_grupo_cli: CLIENTES_BASE_CERO   # nuevos y recuperados de acción por cliente (did_kg, oficina, DEX) para cortar por oficina / DEX
   champion:                      # una cosecha ancla con altas acumulativas, por mes de exposición, ANCOVA (Champion Minimayorista): portada literal de su notebook
     scripts: [salida, ../cosechas/exportar]
     variable_mes: MES_CIERRE_OVERRIDE

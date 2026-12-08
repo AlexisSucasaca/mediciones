@@ -231,6 +231,7 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
     if b0 is None or len(b0) == 0:
         return [], pd.DataFrame()
     b = b0.copy()
+    b['cod_cliente'] = b.index.to_numpy()                                             # el índice del pool es el cliente: se conserva para la tabla por cliente
     for c in ('des_oficina', 'nom_compania', 'des_segmento_transaccional'):
         b[c] = b[c].astype(object).where(b[c].notna(), 'SIN DATO')
     b['tipo_b'] = np.where(b['nuevo'], 'nuevo', 'recuperado')
@@ -265,8 +266,12 @@ def brechas_base_cero_celda(t, cat, b0, n_boot=N_BOOT, n_min=N_MIN_PARES):
             for k in [k for k in fila if k.startswith(('ic_', 'significativo_')) or k in ('brecha_kg_total', 'brecha_pct', 'p_valor')]:
                 fila[k] = np.nan
         filas.append(fila)
-        clientes.append(pc.assign(periodo=t, des_categoria=cat, grupo=grupo, cumple_n_min=cumple))
+        clientes.append(pc.assign(periodo=t, des_categoria=cat, grupo=grupo, cumple_n_min=cumple, apto_atribucion=fila['apto_atribucion']))
     return filas, (pd.concat(clientes, ignore_index=True) if clientes else pd.DataFrame())
+
+
+COLS_CLIENTE_BASE_CERO = ['periodo', 'des_categoria', 'grupo', 'cod_cliente', 'des_oficina', 'nom_compania', 'des_segmento_transaccional', 'actual_kg', 'did_kg',
+                          'nivel_estrato', 'cumple_n_min', 'apto_atribucion']
 
 
 def integral_cuatro_grupos(df_grupo):
