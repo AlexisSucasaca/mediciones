@@ -67,13 +67,23 @@ def tabla_corte(ton, par, cli, mes):
     return out
 
 
-def tabla_mes(grp, ton):
+def tabla_mes(grp, ton, par=None):
     """Datos por categoría x mes: brechas por grupo (TN y base) desde Brechas_por_grupo y toneladas atribuibles desde Toneladas."""
-    g = grp.copy()
-    g['periodo'] = pd.to_datetime(g['periodo'])
-    base = g[(g['ambito'] == 'pares') & (g['grupo'] == 'integral')].set_index(['periodo', 'des_categoria'])
-    base_t = base['base_accion_kg'] * base['n_pares'] / 1000.0
     filas = []
+    g = grp.copy() if grp is not None else pd.DataFrame(columns=['periodo', 'ambito', 'grupo', 'des_categoria'])
+    if grp is None:  # sin Brechas_por_grupo: solo recurrentes/abandonadores, derivados de los pares
+        p = par.copy()
+        p['periodo'] = pd.to_datetime(p['periodo'])
+        a, c = p['post_accion'] - p['pre_accion'], p['post_control'] - p['pre_control']
+        p['rec'] = a * (p['post_accion'] > 0) - c * (p['post_control'] > 0)
+        p['aba'] = a * (p['post_accion'] == 0) - c * (p['post_control'] == 0)
+        for (per, cat), x in p.groupby(['periodo', 'des_categoria']):
+            for tipo in ('rec', 'aba'):
+                filas.append((per, cat, 'recurrentes' if tipo == 'rec' else 'abandonadores', 1, x[tipo].sum() / 1000.0, x['pre_accion'].sum() / 1000.0))
+    else:
+        g['periodo'] = pd.to_datetime(g['periodo'])
+    base = g[(g['ambito'] == 'pares') & (g['grupo'] == 'integral')].set_index(['periodo', 'des_categoria'])
+    base_t = base['base_accion_kg'] * base['n_pares'] / 1000.0 if len(base) else pd.Series(dtype=float)
     for r in g.itertuples(index=False):
         k = (r.periodo, r.des_categoria)
         if r.ambito == 'pares' and r.grupo in ('recurrentes', 'abandonadores'):
@@ -212,7 +222,7 @@ def _bloque_mes(ws, fila0, titulo, tipos, cats, meses, R, fmt, es_pp, hoja_datos
             cat_c = f',{R("B")},$A{r}' if cat != 'Total general' else ''
             if es_pp:
                 crit = f'{R("C")},"{tipos[0]}",{R("D")},1{cat_c}{per}'
-                f = f'=IF(COUNTIFS({crit})=0,"n/a",SUMIFS({R("E")},{crit})/SUMIFS({R("F")},{crit}))'
+                f = f'=IF(SUMIFS({R("F")},{crit})=0,"n/a",SUMIFS({R("E")},{crit})/SUMIFS({R("F")},{crit}))'
             else:
                 partes = [f'SUMIFS({R("D")},{R("C")},"{t}"{cat_c}{per})' for t in tipos]
                 f = '=' + '+'.join(partes)
@@ -268,7 +278,7 @@ def generar_excel(ton, par, grp, cli, mes, salida, programa='cpb'):
         filas_dxo += [('*', o, dx)] + [(c, o, dx) for c in cats if ((corte['des_categoria'] == c) & (corte['dex'] == dx) & (corte['oficina'] == o)).any()]
     _hoja_corte(wb, 'DEX x Oficina', 'Por DEX × oficina', filas_dxo, mes, con_bc, n_datos)
     # mes a mes
-    bre_m, atr_m = tabla_mes(grp, ton)
+    bre_m, atr_m = tabla_mes(grp, ton, par)
     meses = sorted(bre_m['periodo'].unique())
     wm = wb.create_sheet('Datos_mes')
     _volcar(wm, bre_m)
@@ -293,6 +303,8 @@ def generar_excel(ton, par, grp, cli, mes, salida, programa='cpb'):
     wb_['A2'].font = Font(name=FUENTE, italic=True, size=9)
     fila = 4
     for tipo, tit in (('integral_4g', 'Integral 4 grupos'), ('recurrentes', 'Recurrentes'), ('abandonadores', 'Abandonadores'), ('nuevos', 'Nuevos'), ('recuperados', 'Recuperados')):
+        if tipo not in set(bre_m['tipo']):
+            continue
         fila = _bloque_mes(wb_, fila, tit, [tipo], cats, meses, Rb, '+0.0%;-0.0%;0.0%', True, None)
     wb_.column_dimensions['A'].width = 24
     for j in range(2, len(meses) + 3):

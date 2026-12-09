@@ -2911,10 +2911,13 @@ assert (df_panel.mes_exposicion >= 0).all(), "hay pares contados ANTES de su ent
 assert (df_incremental.mes_exposicion >= 0).all(), "hay clientes-mes anteriores a su entrada real"
 print("OK  acumulativo: ningún cliente cuenta antes de su mes de entrada")
 
-# 4) Nuevos = volumen puro, sin brecha
+# 4) Nuevos: volumen puro (sin brecha) salvo los del estrato base cero, que se atribuyen con el techo del IC80 de su estrato (0 <= atribuible <= toneladas_actual)
 nuevos = df_incremental[df_incremental.flg_estado_yoy == 'no_existia_periodo_pasado']
-assert nuevos.ton_atrib_80.notna().sum() == 0 and (nuevos.valor_atribuible == nuevos.toneladas_actual).all()
-print(f"OK  nuevos ({nuevos.cod_cliente.nunique():,} clientes): atribuible = toneladas_actual, sin brecha")
+_bc = nuevos['flg_base_cero'].fillna(False).astype(bool) if 'flg_base_cero' in nuevos else pd.Series(False, index=nuevos.index)
+puros, con_bc = nuevos[~_bc], nuevos[_bc]
+assert puros.ton_atrib_80.notna().sum() == 0 and (puros.valor_atribuible == puros.toneladas_actual).all()
+assert (con_bc.valor_atribuible >= -1e-9).all() and (con_bc.valor_atribuible <= con_bc.toneladas_actual + 1e-9).all(), "nuevo de base cero atribuido fuera de [0, toneladas_actual]"
+print(f"OK  nuevos ({nuevos.cod_cliente.nunique():,} clientes): {puros.cod_cliente.nunique():,} con volumen puro, {con_bc.cod_cliente.nunique():,} con atribuible del estrato base cero")
 
 # 5) Cuadre de toneladas entre vistas y base de cálculo
 # vistas_ton['Global'] YA incluye Inka Chips (se le sumó más abajo, antes de este
